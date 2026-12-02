@@ -2901,6 +2901,15 @@ int main ( int argc, char* argv[] )
     doUnalign = iniFile.GetValueB( "LCB","unaligned");
     cout << doUnalign << endl;
     cores = iniFile.GetValueI( "LCB","cores");
+    // libMUSCLE's per-thread storage has 64 slots (MAX_THREAD_COUNT in threadstorage.h);
+    // more OpenMP threads index past the end of those arrays.
+    if (cores > 64)
+    {
+        cerr << "WARNING: cores=" << cores << " exceeds the 64 threads supported by libMUSCLE, using 64" << endl;
+        cores = 64;
+    }
+    if (cores < 1)
+        cores = 1;
     gridRun = iniFile.GetValueB( "LCB","gridRun");
     recomb_filter = iniFile.GetValueB( "LCB","recombfilter");
     anchors = iniFile.GetValue( "MUM", "anchors");

@@ -44,6 +44,9 @@ ALIGNER_TO_IDX = {
 VERBOSE = 0
 VERSION = __version__
 PHI_WINDOWSIZE = 1000
+# libMUSCLE keeps per-thread state in fixed arrays of 64 slots (muscle/libMUSCLE/threadstorage.h);
+# running parsnp_core with more OpenMP threads overflows them (aborts or corrupts memory).
+MAX_CORE_THREADS = 64
 TOTSEQS=0
 PARSNP_DIR = sys.path[0]
 
@@ -1051,7 +1054,7 @@ def write_inifile_1(args, ref, aligner, recomb_filter, output_dir, fastmum, refl
     inifiled = inifiled.replace("$MUMS", str(args.mum_length))
     inifiled = inifiled.replace("$MINCLUSTER", str(args.min_cluster_size))
     inifiled = inifiled.replace("$CLUSTERD", str(args.max_cluster_d))
-    inifiled = inifiled.replace("$THREADS", str(threads))
+    inifiled = inifiled.replace("$THREADS", str(min(int(threads), MAX_CORE_THREADS)))
     inifiled = inifiled.replace("$ALIGNER", str(aligner))
     inifiled = inifiled.replace("$DIAGDIFF", str(args.max_diagonal_difference))
     inifiled = inifiled.replace("$RECOMBFILT", "%d" % (recomb_filter))
@@ -1098,6 +1101,7 @@ def write_inifile_2(inifiled, outputDir, unaligned, args, auto_ref, query, final
     inifiled = comp.sub(fr"\1\noutdir={outputDir}\n\3", inifiled)
 
     # Replace threads
+    threads = min(int(threads), MAX_CORE_THREADS)
     comp = re.compile(r"(.*)\ncores=(.*)\n(.*)")
     inifiled = comp.sub(fr"\1\ncores={threads}\n\3", inifiled)
 
@@ -1300,6 +1304,9 @@ SETTINGS:
     except AttributeError:
         if multiprocessing.cpu_count() < threads:
             logger.warning("You have asked to use more threads than you have available on your machine. This may lead to serious performance degredation with RAxML.")
+
+    if threads > MAX_CORE_THREADS:
+        logger.warning(f"The core aligner supports at most {MAX_CORE_THREADS} threads per run; it will use at most {MAX_CORE_THREADS} (other steps still use {threads}).")
 
     logger.info("<<Parsnp started>>")
 
