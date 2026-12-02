@@ -721,7 +721,7 @@ def parse_genbank_files(cmd_args, output_dir):
     genbank_files_processed = []
     for genbank_f in genbank_files:
         if os.path.isdir(genbank_f):
-            for f in os.listdir(genbank_f):
+            for f in sorted(os.listdir(genbank_f)):   # sorted: the reference must not depend on the file system
                 f = os.path.join(genbank_f, f)
                 if os.path.isfile(f):
                     genbank_files_processed.append(f)
@@ -873,7 +873,7 @@ def process_input_files(cmd_args, input_files):
     for input_f in input_files:
         # if it is a folder, add all the files in it to the list...
         if os.path.isdir(input_f):
-            for f in os.listdir(input_f):
+            for f in sorted(os.listdir(input_f)):  # listdir order is filesystem-dependent
                 f = os.path.join(input_f, f)
                 if os.path.isfile(f):
                     input_files_processed.append(f)
@@ -885,7 +885,7 @@ def process_input_files(cmd_args, input_files):
                     for line in seq_list:
                         input_f = line.strip()
                         if os.path.isdir(input_f):
-                            for f in os.listdir(input_f):
+                            for f in sorted(os.listdir(input_f)):  # listdir order is filesystem-dependent
                                 f = os.path.join(input_f, f)
                                 if os.path.isfile(f):
                                     input_files_processed.append(f)
@@ -1472,7 +1472,12 @@ SETTINGS:
     reflen = 0
 
     if ref == "!":
-        ref = random_seeded.choice(input_files)
+        # sorted(): the pick must not depend on the order files were listed or given in
+        candidates = sorted(f for f in input_files if looks_like_fasta(f)[0])
+        if not candidates:
+            logger.critical("-r ! needs at least one FASTA file among the inputs to pick a reference from.")
+            sys.exit(1)
+        ref = random_seeded.choice(candidates)
 
     # Check if reference genome is aligned
     reflen = check_ref_genome_aligned(ref)
