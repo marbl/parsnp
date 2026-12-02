@@ -1423,6 +1423,10 @@ if __name__ == "__main__":
     # 2) Check for dependencies
     check_for_dependencies(recomb_filter, use_fasttree)
 
+    if mumi_only and not use_parsnp_mumi:
+        logger.critical("-M/--mumi_only reports MUMi distances and cannot be combined with --use-ani/--use-mash")
+        sys.exit(1)
+
     # 3) Create output dir
     outputDir = create_output_directory(outputDir, args.force_overwrite)
 
@@ -1588,8 +1592,8 @@ SETTINGS:
     mumi_dict = {}
     finalfiles = []
     auto_ref = ""
-    if not curated and not args.skip_ani_filter:
-        logger.info("Filtering genomes...")
+    if mumi_only or (not curated and not args.skip_ani_filter):
+        logger.info("Computing MUMi distances..." if mumi_only else "Filtering genomes...")
         if use_parsnp_mumi:
             if not inifile_exists:
                 command = f"{shlex.quote(PARSNP_DIR + '/bin/parsnp_core')} {shlex.quote(outputDir + '/config/all_mumi.ini')}"
@@ -1639,20 +1643,24 @@ SETTINGS:
                 stdv = numpy.std(dvals)
                 hpv = minv + (3*stdv)
 
+            if mumi_only:
+                # Report every genome, recruited or not, with its file name (all.mumi has only indices)
+                mumi_f.write("#file,mumi_distance,recruited\n")
+                for idx in sorted(mumi_dict.keys()):
+                    recruited = mumi_dict[idx] < float(mumidistance) and not (fastmum and mumi_dict[idx] > hpv)
+                    mumi_f.write(f"{os.path.abspath(fnafiles[idx])},{mumi_dict[idx]:f},{'yes' if recruited or curated else 'no'}\n")
+                mumi_f.close()
+                logger.info(f"MUMi distances written to {os.path.join(outputDir, 'config', 'recruited_genomes.lst')}")
+                sys.exit(0)
+
             for idx in mumi_dict.keys():
                 if mumi_dict[idx] < (float(mumidistance)):
                     if fastmum and mumi_dict[idx] > hpv:
                         continue
                     #TODO if 1, why is this?
                     if 1 or auto_ref != fnafiles[idx]:
-                        if mumi_only:
-                            mumi_f.write(os.path.abspath(fnafiles[idx])+",%f"%(mumi_dict[idx])+"\n")
                         finalfiles.append(fnafiles[idx])
                         allfiles.append(fnafiles[idx])
-            if mumi_only:
-                mumi_f.close()
-                exit(0)
-
         else:
             try:
                 tmp_dir = f"{outputDir}/tmp"
