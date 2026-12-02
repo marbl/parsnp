@@ -1337,6 +1337,16 @@ if __name__ == "__main__":
     # 4) Process all input files:
     #   -- 'input_files' here is args.sequences
     input_files = process_input_files(args, input_files)
+    if query and os.path.exists(query):
+        # The query is aligned as itself: do not align it a second time as one of the genomes, and do
+        # not let another genome carry its name (sequence names must be unique for the tree).
+        input_files = [f for f in input_files if not os.path.samefile(f, query)]
+        clash = [f for f in input_files if os.path.basename(f) == os.path.basename(query)]
+        if clash:
+            logger.critical(
+                f"The query {query} and the genome {clash[0]} have the same file name. "
+                "Rename one of them: file names identify the genomes in the output.")
+            sys.exit(1)
     input_file_counter = Counter(Path(p).stem for p in input_files)
     if len(input_file_counter) < len(input_files):
         logger.critical("Multiple files have the same file stem, i.e. path1/genomic.fna and path2/genomic.fna. Please ensure unique filenames.")
@@ -1373,6 +1383,13 @@ done;
         logger.warning("No reference genome specified, going to autopick from input as closest to %s\n"%(query))
         autopick_ref = True
         ref = query
+        if curated or args.skip_ani_filter or not use_parsnp_mumi:
+            # the pick is made from the MUMi distances to the query, which these modes never compute
+            logger.critical(
+                "Picking the reference automatically (-q without -r) uses the MUMi filter and cannot be "
+                "combined with -c/--curated, --skip-ani-filter, --use-ani or --use-mash. Give a reference "
+                "with -r, or drop that option.")
+            sys.exit(1)
 
     logger.info("""
 {}
@@ -1439,7 +1456,7 @@ SETTINGS:
                 ffo.write(f">{hdr}\n")
                 ffo.write(f"{seq}\n")
         ref = new_ref
-    else:
+    elif not autopick_ref:
         ref = genbank_ref
 
     # TODO stray comment: remove any query sequences 30% diff in length
@@ -1604,7 +1621,7 @@ SETTINGS:
 
         seqs_sorted_by_len = sorted(seq_dict.items(), key=lambda kv: -len(kv[1]))
         auto_ref = os.path.join(outputDir, os.path.basename(auto_ref)+".ref")
-        with open(ref, 'w') as ffo:
+        with open(auto_ref, 'w') as ffo:
             for hdr, seq in seqs_sorted_by_len:
                 ffo.write(f">{hdr}\n")
                 ffo.write(f"{seq}\n")
@@ -1724,6 +1741,9 @@ SETTINGS:
 
 
     parsnp_output = f"{outputDir}/parsnp.xmfa"
+    # Every FASTA that parsnp_core aligned: the -q query is aligned as well, so it must be indexed too
+    # (otherwise xmfa_to_maf / LCB extension fail with "IndexError: list index out of range").
+    aligned_input_files = finalfiles + [ref] + ([query] if query else [])
 
     if recomb_filter:
         #print("-->Getting list of LCBs.."
@@ -1856,7 +1876,7 @@ SETTINGS:
 
         # Index input fasta files and original xmfa 
         index_to_gid, gid_to_index = ext.parse_xmfa_header(orig_parsnp_xmfa)
-        gid_to_records, gid_to_cid_to_index, gid_to_index_to_cid = ext.index_input_sequences(orig_parsnp_xmfa, finalfiles + [ref])
+        gid_to_records, gid_to_cid_to_index, gid_to_index_to_cid = ext.index_input_sequences(orig_parsnp_xmfa, aligned_input_files)
 
         # Get covered regions of xmfa file
         idpair_to_segments, cluster_to_named_segments = ext.xmfa_to_covered(orig_parsnp_xmfa, index_to_gid, gid_to_index_to_cid)
@@ -1876,7 +1896,7 @@ SETTINGS:
     # Generate MAF file
     if not args.no_maf:
         logger.debug(f"Writing MAF file to {Path(parsnp_output).with_suffix('.maf')}")
-        xmfa_to_maf(parsnp_output, Path(parsnp_output).with_suffix(".maf"), finalfiles + [ref])
+        xmfa_to_maf(parsnp_output, Path(parsnp_output).with_suffix(".maf"), aligned_input_files)
 
     #add genbank here, if present
     if len(genbank_ref) != 0:
