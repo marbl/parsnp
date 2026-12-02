@@ -1039,13 +1039,50 @@ def readfa(fp):
         yield name, ''.join(seqs) # yield a fasta record
         if not last: break
 
+def looks_like_fasta(path):
+    """
+    Cheap sniff test so that stray files in a -d directory (.DS_Store, .gz, .gbk, indexes, ...) are
+    reported and skipped instead of crashing the run with a UnicodeDecodeError.
+    Returns (ok, reason).
+    """
+    try:
+        with open(path, 'rb') as fh:
+            head = fh.read(4096)
+    except OSError as e:
+        return False, f"cannot be read ({e.strerror})"
+    if head[:2] == b"\x1f\x8b":
+        return False, "is gzip-compressed (Parsnp needs uncompressed FASTA; run `gunzip -k` first)"
+    stripped = head.lstrip()
+    if len(stripped) == 0:
+        return False, "is empty"
+    if not stripped.startswith(b">"):
+        return False, "does not start with a FASTA header ('>')"
+    if b"\x00" in head:
+        return False, "contains binary data"
+    try:
+        head.decode("utf-8")
+    except UnicodeDecodeError as e:
+        # A multi-byte character cut off by the 4096-byte read is fine; anything else is not text.
+        if len(head) < 4096 or e.start < len(head) - 3:
+            return False, "is not UTF-8 text"
+    return True, ""
+
+
 def check_ref_genome_aligned(ref):
     reflen = 0
-    with open(ref, 'r') as ff:
-        for hdr, seq in readfa(ff):
-            if '-' in seq:
-                logger.warning(f"Reference genome sequence {hdr} in {ref} has '-' in the sequence!")
-            reflen += len(seq)
+    ok, reason = looks_like_fasta(ref)
+    if not ok:
+        logger.critical(f"The reference {ref} cannot be used: it {reason}.")
+        sys.exit(1)
+    try:
+        with open(ref, 'r') as ff:
+            for hdr, seq in readfa(ff):
+                if '-' in seq:
+                    logger.warning(f"Reference genome sequence {hdr} in {ref} has '-' in the sequence!")
+                reflen += len(seq)
+    except UnicodeDecodeError:
+        logger.critical(f"The reference {ref} cannot be used: it is not UTF-8 text.")
+        sys.exit(1)
 
     return reflen
 
@@ -1068,6 +1105,11 @@ def parse_input_files(input_files, curated, validate_input):
     fnafiles = []
     fname_to_info = defaultdict(list)
     for input_file in input_files[:]:
+        ok, reason = looks_like_fasta(input_file)
+        if not ok:
+            input_files.remove(input_file)
+            logger.error(f"Skipping {input_file}: it {reason}.")
+            continue
         # If biopython cannot parse the input as a fasta, kick it out of the list and move on:
         if validate_input:
             try:
@@ -1084,8 +1126,14 @@ def parse_input_files(input_files, curated, validate_input):
         # Old version of the parser:
         with open(input_file, 'r') as ff:
             concat_seq = ""
-            for hdr, seq in readfa(ff):
-                concat_seq += seq
+            try:
+                for hdr, seq in readfa(ff):
+                    concat_seq += seq
+            except UnicodeDecodeError:
+                # past the part looks_like_fasta() sniffed
+                input_files.remove(input_file)
+                logger.error(f"Skipping {input_file}: it is not UTF-8 text.")
+                continue
 
             seqlen = len(concat_seq)
             if '-' in concat_seq:
@@ -1363,6 +1411,12 @@ done;
         exit(1)
 
     # Parse reference if necessary
+    for path, what in ((ref, "reference"), (query, "query")):
+        if path and path != "!" and os.path.isfile(path):
+            ok, reason = looks_like_fasta(path)
+            if not ok:
+                logger.critical(f"The {what} {path} cannot be used: it {reason}.")
+                sys.exit(1)
     multifasta, ref_seqs = parse_reference_file(ref)
 
     # 5) Validate genbank files
