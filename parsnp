@@ -2081,13 +2081,33 @@ SETTINGS:
                 vcf_fixed.write(fix_vcf_filter_separator(vcf_line))
 
     if not args.skip_phylogeny:
+        mblocks_path = os.path.join(outputDir, "parsnp.snps.mblocks")
+        # one pass, keeping only the counts: this alignment has a row per genome
+        mblocks_count, mblocks_min_len, mblocks_max_len = 0, 0, 0
+        if os.path.exists(mblocks_path):
+            for seq in SeqIO.parse(mblocks_path, "fasta"):
+                mblocks_min_len = len(seq) if mblocks_count == 0 else min(mblocks_min_len, len(seq))
+                mblocks_max_len = max(mblocks_max_len, len(seq))
+                mblocks_count += 1
+        if mblocks_count == 0:
+            # No records at all: harvesttools did not write the SNP alignment.
+            logger.critical(
+                f"{mblocks_path} is missing or has no sequences, so no phylogeny can be built. harvesttools "
+                f"failed to write/read parsnp.ggr (check {outputDir}/log/harvest-mblocks.err, free disk "
+                "space, and that parsnp.xmfa has LCBs).")
+            sys.exit(1)
+        if mblocks_max_len == 0:
+            # Records but no columns: the genomes are identical over the core, or every SNP was filtered.
+            logger.warning(
+                "The core alignment contains no unfiltered SNPs, so there is nothing to build a phylogeny "
+                "from. Skipping phylogeny construction; parsnp.tree will not be written.")
+            args.skip_phylogeny = True
+
+    if not args.skip_phylogeny:
         logger.info("Reconstructing core genome phylogeny...")
-        mblocks_seqs = SeqIO.parse(os.path.join(outputDir, "parsnp.snps.mblocks"), "fasta")
-        for seq in mblocks_seqs:
-            if len(seq) < 6:
-                logger.warning("Not enough SNPs to use RaxML. Attempting to use FastTree instead...")
-                use_fasttree = True
-                break
+        if mblocks_min_len < 6:
+            logger.warning("Not enough SNPs to use RaxML. Attempting to use FastTree instead...")
+            use_fasttree = True
         if not use_fasttree:
             with TemporaryDirectory() as raxml_output_dir:
                 raxml_input, raxml_names = raxml_safe_alignment(outputDir+os.sep+"parsnp.snps.mblocks", raxml_output_dir)
