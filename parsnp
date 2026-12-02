@@ -157,6 +157,20 @@ def handler(signum, frame):
 
 signal.signal(signal.SIGINT, handler)
 
+def fix_vcf_filter_separator(vcf_line):
+    """
+    harvesttools <= 1.3 joins multiple FILTER labels with ':'; the VCF spec requires ';'.
+    Returns the line with only its FILTER column (7th) rewritten; header lines are returned unchanged.
+    """
+    if vcf_line.startswith("#"):
+        return vcf_line
+    fields = vcf_line.split("\t", 7)
+    if len(fields) > 6:
+        fields[6] = fields[6].replace(":", ";")
+        vcf_line = "\t".join(fields)
+    return vcf_line
+
+
 def xmfa_to_maf(xmfa_path, maf_path, all_input_paths):
     sample_delim = '#'
     SeqInfo = namedtuple("SeqInfo", "cid seq_length")
@@ -1893,7 +1907,8 @@ SETTINGS:
             vcf_contents = vcf_orig.read()
         with open(f"{outputDir}/parsnp.vcf", 'w') as vcf_fixed:
             vcf_fixed.write("##fileformat=VCFv4.2\n")
-            vcf_fixed.write(vcf_contents)
+            for vcf_line in vcf_contents.splitlines(keepends=True):
+                vcf_fixed.write(fix_vcf_filter_separator(vcf_line))
 
     if not args.skip_phylogeny:
         logger.info("Reconstructing core genome phylogeny...")
