@@ -10,6 +10,7 @@ from collections import defaultdict, namedtuple, Counter
 import shutil
 import multiprocessing
 import shlex
+import bisect
 from tempfile import TemporaryDirectory
 import re
 import logging
@@ -215,6 +216,25 @@ def run_phipack(query,seqlen,workingdir):
     command = "Profile -o -v -n %d -w 100 -m 100 -f %s > %s.out"%(seqlen,query,query)
     run_command(command, 1)
     os.chdir(currdir)
+
+def rec_intervals(start, end, ref_contig_lens):
+    """Split the interval [start, end] of the concatenated reference (1-based, inclusive) at contig
+    boundaries. Returns one (start in the concatenation, 1-based contig index, start in the contig,
+    end in the contig) per contig touched; what lies past the end of the reference is dropped."""
+    ref_contig_ends = list(numpy.cumsum(ref_contig_lens))
+    rows = []
+    cstart = max(1, start)
+    while cstart <= end:
+        cidx = min(bisect.bisect_left(ref_contig_ends, cstart), len(ref_contig_ends) - 1)
+        lstart = cstart - (ref_contig_ends[cidx - 1] if cidx > 0 else 0)
+        lend = min(ref_contig_lens[cidx], lstart + (end - cstart))
+        if lstart > lend:
+            break  # the interval starts past the end of the reference
+        rows.append((cstart, cidx + 1, lstart, lend))
+        if cidx + 1 == len(ref_contig_lens):
+            break  # the rest lies past the end of the reference
+        cstart += lend - lstart + 1
+    return rows
 
 def run_fasttree(query,workingdir,recombination_sites):
     currdir = os.getcwd()
@@ -1676,6 +1696,10 @@ SETTINGS:
                     lf.close()
 
 
+        # Contigs of the reference in the order parsnp_core/harvesttools see them (the .ref file is
+        # sorted by length, so this is NOT the order of the user's file).
+        with open(ref, 'r') as ff:
+            ref_contig_lens = [len(seq) for hdr, seq in readfa(ff)]
         recombination_sites = {}
         bedfile = ""
         bedfile_dict = {}
@@ -1737,15 +1761,11 @@ SETTINGS:
                             else:
                                 srpos = block_spos
                             eval = abs(eval)
-                            if not multifasta:
-                                bedfile_dict[srpos] = "1\t%s\t%s\tREC\t%.3f\t+\n"%(srpos,pos+50+block_spos,eval)
-                            else:
-                                chrnum = 1
-                                chr_spos = list(ref_seqs.keys())
-                                for cs in ref_seqs:
-                                    if block_spos < len(chr_spos):
-                                        chrnum = ref_seqs[cs]
-                                bedfile_dict[srpos] = "%d\t%s\t%s\tREC\t%.3f\t+\n"%(chrnum,srpos,pos+50+block_spos,eval)
+                            # harvesttools reads column 1 as the 1-based index of the reference
+                            # contig and columns 2-3 as positions within that contig.
+                            # An interval that runs into the next contig gets one row per contig.
+                            for cstart, chrnum, lstart, lend in rec_intervals(srpos, pos+50+block_spos, ref_contig_lens):
+                                bedfile_dict[cstart] = "%d\t%s\t%s\tREC\t%.3f\t+\n"%(chrnum,lstart,lend,eval)
 
                     qfile = tasks[i["jobID"]]["query"]
 
