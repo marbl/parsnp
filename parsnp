@@ -1735,6 +1735,7 @@ SETTINGS:
     finalfiles = sorted(finalfiles)
     random_seeded.shuffle(finalfiles)
     totseqs = len(finalfiles) + 1 # Add one to include reference
+    dropped_genomes = set() # genomes lost because their partition failed
 
     if totseqs < 4 and not args.skip_phylogeny:
         logger.warning(f"Only {totseqs} sequences in alignment; RAxML requires at least 4. Skipping phylogeny construction.\n")
@@ -1823,6 +1824,10 @@ SETTINGS:
         logger.info("Running partitions...")
         logger.debug(f"Number of concurrent partitions is capped at {concurrent_partition_count}, with {threads_per_partition} threads for each partition.")
         good_chunks = set(chunk_labels)
+        filter_hint = (
+            "Rerun without -c so divergent genomes are filtered out, or filter with --use-ani / --use-mash."
+            if curated else
+            "Remove the divergent genomes, or filter more strictly with --use-ani / --use-mash.")
         with Pool(concurrent_partition_count) as pool:
             return_codes = tqdm(
                 pool.imap(run_parsnp_aligner, chunk_output_dirs, chunksize=1), 
@@ -1831,14 +1836,46 @@ SETTINGS:
                 mininterval=MIN_TQDM_INTERVAL)
             for cl, rc in zip(chunk_labels, return_codes):
                 if rc != 0:
-                    logger.error(f"Partition {cl} failed...")
                     good_chunks.remove(cl)
-            
+                    plist = f"{partition_list_dir}/{partition.CHUNK_PREFIX}-{cl}.txt"
+                    with open(plist) as plist_f:
+                        partition_genomes = [line.strip() for line in plist_f if line.strip()]
+                    n_dropped = len(partition_genomes)
+                    dropped_genomes.update(partition_genomes)
+                    logger.error(
+                        f"Partition {cl} failed: none of its {n_dropped} genomes will be in the output. "
+                        f"Genomes are listed in {plist}; aligner log in "
+                        f"{partition_output_dir}/{partition.CHUNK_PREFIX}-{cl}-out/log/")
+
+        failed_chunks = sorted(set(chunk_labels) - good_chunks)
         chunk_labels = sorted(list(good_chunks))
+        if len(chunk_labels) == 0:
+            logger.critical(
+                f"All {len(failed_chunks)} partitions failed, so there is nothing to merge. The errors above "
+                f"give the reason for each. If they report that no multi-MUMs are shared: {filter_hint}")
+            sys.exit(1)
+        if len(failed_chunks) > 0:
+            logger.warning(
+                f"{len(failed_chunks)} of {len(failed_chunks) + len(chunk_labels)} partitions failed. "
+                f"Continuing with the remaining partitions; the {len(dropped_genomes)} genomes of failed "
+                "partitions are MISSING from all outputs.")
+            # Keep the bookkeeping in step with what is actually in the alignment.
+            finalfiles = [f for f in finalfiles if f not in dropped_genomes]
+            totseqs = len(finalfiles) + 1
+            if totseqs < 4 and not args.skip_phylogeny:
+                logger.warning(f"Only {totseqs} sequences are left in the alignment; RAxML requires at least 4. Skipping phylogeny construction.\n")
+                args.skip_phylogeny = True
 
         logger.info("Computing intersection of all partition LCBs...")
         chunk_to_intvervaldict = partition.get_chunked_intervals(partition_output_dir, chunk_labels)
         intersected_interval_dict = partition.get_intersected_intervals(chunk_to_intvervaldict)
+        if sum(len(v) for v in intersected_interval_dict.values()) == 0:
+            logger.critical(
+                "No reference position is aligned in every partition, so the core genome is empty and no "
+                "SNPs/tree can be produced. See the per-partition coverage above: partitions with unusually "
+                "low coverage contain the genome(s) responsible (listed in "
+                f"{partition_list_dir}/). {filter_hint}")
+            sys.exit(1)
         
         logger.info("Trimming partitioned XMFAs back to intersected intervals...")
         num_clusters = partition.trim_xmfas(partition_output_dir, chunk_labels, intersected_interval_dict, args.threads)
@@ -2138,6 +2175,10 @@ SETTINGS:
 
     filepres = 0
     logger.info("Parsnp finished! All output available in %s"%(outputDir))
+    if len(dropped_genomes) > 0:
+        logger.warning(
+            f"{len(dropped_genomes)} input genomes are MISSING from the output because their partitions "
+            f"failed (see the 'Partition ... failed' errors above and {outputDir}/partition/input-lists/).")
     logger.debug("Validating output directory contents")
     if args.skip_phylogeny or os.path.exists("%sparsnp.tree"%(outputDir+os.sep)) and os.path.getsize("%sparsnp.tree"%(outputDir+os.sep)) > 0:
         filepres+=1
