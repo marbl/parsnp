@@ -735,52 +735,36 @@ def parse_genbank_files(cmd_args, output_dir):
     if len(genbank_files) == 0:
         logger.critical("No valid genbank files provided...")
         sys.exit(1)
-    ctcmd = "cat "
-    first = True
-    # genbank_ref = ""
-
-    # 3) Todd's original .gb file parser. Should probably be replaced by the biopython parser at some point.
-    for genbank_file in genbank_files:
-        if len(genbank_file) <= 1:
-            continue
-        ctcmd += genbank_file + " "
-        genbank_ref = os.path.join(output_dir, "tmp", os.path.basename(genbank_file) + ".fna")
-        try:
-            # parse out reference, starts at ORIGIN ends at //, remove numbers,
-            rf = open(genbank_file, 'r')
-            genbank_ref_d = open(genbank_ref, "a+")
-            while True:
-                giline = rf.readline()
-                if "VERSION" and "GI" in giline:
-                    break
-                elif giline == None or giline == "":
-                    logger.critical("Genbank file %s malformatted \n" % (genbank_file))
+    # 3) Parse every record of every GenBank file with Biopython and write one reference FASTA.
+    #    (The previous hand-rolled parser required a legacy "GI:" line, kept only the first record of a
+    #    file and only the last file of a list.)
+    genbank_ref = os.path.join(output_dir, "tmp", os.path.basename(genbank_files[0]) + ".fna")
+    n_records = 0
+    with open(genbank_ref, 'w') as genbank_ref_d:
+        for genbank_file in genbank_files:
+            try:
+                records = list(SeqIO.parse(genbank_file, "genbank"))
+            except Exception as e:
+                logger.critical(f"Genbank file {genbank_file} malformatted: {e}")
+                sys.exit(1)
+            if len(records) == 0:
+                logger.critical(f"Genbank file {genbank_file} malformatted: no LOCUS records found")
+                sys.exit(1)
+            for record in records:
+                try:
+                    seq = str(record.seq).upper()
+                except Exception:
+                    seq = ""
+                if len(seq) < 10 or set(seq) <= set("N"):
+                    logger.critical(
+                        f"Genbank record {record.id} in {genbank_file} contains no sequence data. "
+                        "Download the file with full sequence (e.g. 'GenBank (full)' / .gbff), not a CONTIG/master record.")
                     sys.exit(1)
-            if len(giline) <= 2:
-                logger.critical("Genbank file %s malformatted \n" % (genbank_file))
-                sys.exit(1)
-            genbank_ref_d.write(">gi|" + giline.split("GI:")[-1])
-            first = False
-            ntdata = False
-            data = ""
-            for line in rf:
-                if ntdata:
-                    if "//" in line:
-                        ntdata = False
-                        break
-                    data += line[9:].replace(" ", "")
-                if "ORIGIN" in line:
-                    ntdata = True
-
-            rf.close()
-            if len(data) < 10:
-                logger.critical("Genbank file %s contains no sequence data\n" % (genbank_file))
-                sys.exit(1)
-            genbank_ref_d.write(data.upper())
-            genbank_ref_d.close()
-        except IOError as e:
-            logger.critical("Genbank file %s not found\n" % (genbank_file))
-            sys.exit(1)
+                genbank_ref_d.write(f">{record.id}\n")
+                for i in range(0, len(seq), 80):
+                    genbank_ref_d.write(seq[i:i+80] + "\n")
+                n_records += 1
+    logger.info(f"Parsed {n_records} sequence record(s) from {len(genbank_files)} GenBank file(s)")
 
     return genbank_ref, genbank_files
 
