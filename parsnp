@@ -1957,12 +1957,25 @@ SETTINGS:
                 logger.error("Cannot process {} output, skipping midpoint reroot..\n".format("fasttree" if args.use_fasttree else "RaxML"))
 
 
-        if len(use_gingr) > 0:
-            logger.info("Creating Gingr input file..")
-            if recomb_filter or 1:
-                #if newick available, add
-                #new flag to update branch lengths
-                run_command("harvesttools --midpoint-reroot -u -q -i "+outputDir+os.sep+"parsnp.ggr -o "+outputDir+os.sep+"parsnp.ggr -n %s"%(outputDir+os.sep+"parsnp.tree "))
+        # Store the tree in parsnp.ggr so Gingr can show it. (This step used to be gated on 'use_gingr',
+        # which is never set, so the .ggr never contained a tree.) The stored tree has the topology of
+        # parsnp.tree, is midpoint-rooted by harvesttools, and has its branch lengths rescaled from
+        # substitutions per SNP column to substitutions per reference base (-u 1).
+        if os.path.exists(os.path.join(outputDir, "parsnp.tree")) and os.path.getsize(os.path.join(outputDir, "parsnp.tree")) > 0:
+            logger.debug("Adding tree to Gingr input file..")
+            # Written to a separate file and moved into place on success: this step is a convenience
+            # for Gingr, and a harvesttools failure here (it crashes on a tree whose branch lengths are
+            # all zero, and on very large trees) must neither fail the run nor damage parsnp.ggr.
+            ggr = os.path.join(outputDir, "parsnp.ggr")
+            ggr_with_tree = ggr + ".tree.tmp"
+            rc = run_command("harvesttools --midpoint-reroot -u 1 -q -i "+shlex.quote(ggr)+" -o "+shlex.quote(ggr_with_tree)+" -n "+shlex.quote(os.path.join(outputDir, "parsnp.tree")), ignorerc=1)
+            if rc == 0 and os.path.exists(ggr_with_tree) and os.path.getsize(ggr_with_tree) > 0:
+                shutil.move(ggr_with_tree, ggr)
+            else:
+                logger.warning("harvesttools could not add the tree to parsnp.ggr, so Gingr will not show a tree. "
+                               "parsnp.tree and the other outputs are unaffected.")
+                if os.path.exists(ggr_with_tree):
+                    os.remove(ggr_with_tree)
 
 
     t2 = time.time()
