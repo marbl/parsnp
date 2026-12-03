@@ -404,6 +404,37 @@ def is_valid_dir(parser, arg):
         parser.error("The director %s is empty"%(arg))
 
 
+# Options that are still accepted, so that existing command lines keep working, but that nothing reads:
+# (attribute of the parsed arguments, its default, how to name it, why it has no effect)
+INEFFECTIVE_OPTIONS = [
+    ("alignment_program", "muscle", "-n/--alignment-program",
+     "parsnp_core always aligns with its built-in libMUSCLE; the alignment program cannot be changed"),
+    ("max_mumi_distance", None, "-mmd/--max-mumi-distance", "use -U/--max-mumi-distr-dist to set the MUMi cutoff"),
+    ("extend_ani_cutoff", 0.95, "--extend-ani-cutoff", "LCB extension does not use it"),
+    ("extend_indel_cutoff", 50, "--extend-indel-cutoff", "LCB extension does not use it"),
+    ("match_score", 5, "--match-score", "LCB extension does not use it"),
+    ("mismatch_penalty", -4, "--mismatch-penalty", "LCB extension does not use it"),
+    ("gap_penalty", -2, "--gap-penalty", "LCB extension does not use it"),
+]
+
+
+def check_ineffective_options(args):
+    '''
+    Warn about options that were set to something other than their default but have no effect, and stop
+    on -i/--inifile, which has not worked since the output directory layout changed (it looks for ini
+    files that are never written and always ended in "ini file ... does not exist" or a failed command).
+    Works from the parsed arguments, so every spelling argparse accepts is covered (--opt=value,
+    abbreviations, -nmafft).
+    '''
+    if args.inifile is not None:
+        logger.critical("-i/--inifile is not supported by this version of Parsnp. Use the command-line "
+                        "options instead; the ini files of a run are written to its output directory.")
+        sys.exit(1)
+    for dest, default, name, why in INEFFECTIVE_OPTIONS:
+        if getattr(args, dest) != default:
+            logger.warning(f"{name} has no effect and is ignored: {why}.")
+
+
 def parse_args():
     parser = argparse.ArgumentParser(description="""
     Parsnp quick start for three example scenarios:
@@ -1488,6 +1519,7 @@ if __name__ == "__main__":
     ref_seqs = {}
 
     logger.setLevel(logging_level)
+    check_ineffective_options(args)
     for handler in logger.handlers:
         handler.setLevel(logging_level)
 
@@ -1872,6 +1904,9 @@ SETTINGS:
 
     else:
         import partition 
+        if args.unaligned:
+            logger.warning("-u/--unaligned has no effect on a partitioned run: parsnp.unalign will not be "
+                           "written. Use --no-partition to get it.")
         full_partitions = len(finalfiles) // args.min_partition_size
         effective_partition_size = len(finalfiles) // full_partitions
         logger.info(f"Setting the partition size to {effective_partition_size}")
