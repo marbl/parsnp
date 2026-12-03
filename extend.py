@@ -45,7 +45,7 @@ def parse_xmfa_header(xmfa_file):
                 if line.startswith("##SequenceIndex"):
                     index = line.split(' ')[1]
                 elif line.startswith("##SequenceFile"):
-                    gid = Path(line.split(' ')[1]).stem
+                    gid = Path(line.split(' ', 1)[1]).stem
                 elif line.startswith("##SequenceLength"):
                     gid_to_index[gid] = index
                     index_to_gid[index] = gid
@@ -66,7 +66,7 @@ def index_input_sequences(xmfa_file, file_list):
         for line in (line.strip() for line in parsnp_fd):
             if line[:2] == "##":
                 if line.startswith("##SequenceFile"):
-                    basename = Path(line.split(' ')[1]).stem
+                    basename = Path(line.split(' ', 1)[1]).stem
                     p = Path(basename_to_path[basename])
                     gid_to_records[p.stem] = {}
                     gid_to_cid_to_index[p.stem] = {}

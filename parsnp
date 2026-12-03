@@ -1276,7 +1276,7 @@ def run_parsnp_aligner(outputDir):
     if not os.path.exists(inifile):
         logger.error("ini file %s does not exist!\n"%(inifile))
         sys.exit(1)
-    command = "%s/bin/parsnp_core %s"%(PARSNP_DIR,inifile)
+    command = "%s %s"%(shlex.quote(f"{PARSNP_DIR}/bin/parsnp_core"), shlex.quote(inifile))
     # with open(f"{outputDir}/parsnpAligner.out", 'w') as stdout_f, open(f"{outputDir}/parsnpAligner.err", 'w') as stderr_f:
         # rc = run_command(command, ignorerc=1, stdout=stdout_f, stderr=stderr_f, prepend_time=True)
     rc = run_logged_command(command=command, ignorerc=1, label="parsnp-aligner", outputDir=outputDir)
@@ -1530,10 +1530,10 @@ SETTINGS:
         logger.info("Filtering genomes...")
         if use_parsnp_mumi:
             if not inifile_exists:
-                command = f"{PARSNP_DIR}/bin/parsnp_core {outputDir}/config/all_mumi.ini"
+                command = f"{shlex.quote(PARSNP_DIR + '/bin/parsnp_core')} {shlex.quote(outputDir + '/config/all_mumi.ini')}"
             else:
                 # TODO why are we editing the suffix of a provided file?
-                command = f"{PARSNP_DIR}/bin/parsnp_core {inifile.replace('.ini', '_mumi.ini')}"
+                command = f"{shlex.quote(PARSNP_DIR + '/bin/parsnp_core')} {shlex.quote(inifile.replace('.ini', '_mumi.ini'))}"
             run_logged_command(command=command, outputDir=outputDir, label="parsnp-mumi")
             # Takes eeach sequence and computes its mumi distance to the reference
             try:
@@ -1604,8 +1604,8 @@ SETTINGS:
                             "mash", "dist", "-t",
                             "-d", str(max_mash_dist),
                             "-p", str(threads),
-                            ref,
-                            "-l", all_genomes_fname])
+                            shlex.quote(ref),
+                            "-l", shlex.quote(all_genomes_fname)])
                     run_logged_command(command, outputDir=outputDir, label="mash")
                     with open(f"{outputDir}/log/mash.out", 'r') as mash_stdout:
                         mash_out = list(mash_stdout.readlines())
@@ -1620,11 +1620,11 @@ SETTINGS:
                     command = " ".join([
                             "fastANI",
                             ("--rl" if randomly_selected_ref else "-r"), 
-                            (all_genomes_fname if randomly_selected_ref else ref),
-                            "--ql", all_genomes_fname,
+                            shlex.quote(all_genomes_fname if randomly_selected_ref else ref),
+                            "--ql", shlex.quote(all_genomes_fname),
                             "--fragLen", str(fraglen),
                             "-t", str(threads),
-                            "-o", os.path.join(outputDir, "fastANI.tsv")])
+                            "-o", shlex.quote(os.path.join(outputDir, "fastANI.tsv"))])
                     run_logged_command(command=command, outputDir=outputDir, label="fastANI")
                     genome_to_genomes = defaultdict(list)
                     with open(os.path.join(outputDir, "fastANI.tsv")) as results:
@@ -1943,28 +1943,28 @@ SETTINGS:
 
     #add genbank here, if present
     if len(genbank_ref) != 0:
-        rnc = f"harvesttools -q -o {outputDir}/parsnp.ggr -x {parsnp_output}"
+        rnc = f"harvesttools -q -o {shlex.quote(outputDir + '/parsnp.ggr')} -x {shlex.quote(parsnp_output)}"
         for file in genbank_files:
-            rnc += " -g %s " %(file)
+            rnc += " -g %s " %(shlex.quote(file))
         command = rnc
     else:
-        command = f"harvesttools -q -o {outputDir}/parsnp.ggr -f {ref} -x {parsnp_output}"
+        command = f"harvesttools -q -o {shlex.quote(outputDir + '/parsnp.ggr')} -f {shlex.quote(ref)} -x {shlex.quote(parsnp_output)}"
 
     # Harvest seems to fail sometimes when piping to stderr/stdout...
     run_command(command)
 
     if recomb_filter:
-        command = "harvesttools -q -b %s/parsnp.rec,REC,\"PhiPack\" -o %s/parsnp.ggr -i %s/parsnp.ggr"%(outputDir,outputDir,outputDir)
+        command = "harvesttools -q -b %s,REC,\"PhiPack\" -o %s -i %s"%(shlex.quote(outputDir+"/parsnp.rec"),shlex.quote(outputDir+"/parsnp.ggr"),shlex.quote(outputDir+"/parsnp.ggr"))
         run_command(command)
 
     run_logged_command(
-        f"harvesttools -i {outputDir}/parsnp.ggr -S {outputDir}/parsnp.snps.mblocks",
+        f"harvesttools -i {shlex.quote(outputDir + '/parsnp.ggr')} -S {shlex.quote(outputDir + '/parsnp.snps.mblocks')}",
         outputDir=outputDir,
         label="harvest-mblocks")
 
     if generate_vcf:
         run_logged_command(
-            f"harvesttools -q -i {outputDir}/parsnp.ggr -V {outputDir+os.sep}parsnp.vcf", 
+            f"harvesttools -q -i {shlex.quote(outputDir + '/parsnp.ggr')} -V {shlex.quote(outputDir + os.sep + 'parsnp.vcf')}", 
             outputDir, label="harvest-vcf")
         with open(f"{outputDir}/parsnp.vcf", 'r') as vcf_orig:
             vcf_contents = vcf_orig.read()
@@ -1983,17 +1983,17 @@ SETTINGS:
                 break
         if not use_fasttree:
             with TemporaryDirectory() as raxml_output_dir:
-                command = "raxmlHPC-PTHREADS -m GTRCAT -p 12345 -T %d -s %s -w %s -n OUTPUT"%(threads,outputDir+os.sep+"parsnp.snps.mblocks", raxml_output_dir)
+                command = "raxmlHPC-PTHREADS -m GTRCAT -p 12345 -T %d -s %s -w %s -n OUTPUT"%(threads,shlex.quote(outputDir+os.sep+"parsnp.snps.mblocks"), shlex.quote(raxml_output_dir))
                 run_logged_command(command, outputDir=outputDir, label="raxml")
                 shutil.move(f"{raxml_output_dir}/RAxML_bestTree.OUTPUT", outputDir + os.sep + "parsnp.tree")
 
         else:
             if shutil.which("FastTreeMP") is not None:
                 os.environ["OMP_NUM_THREADS"] = str(threads)
-                command = "FastTreeMP -nt -quote -gamma -slow -boot 100 "+outputDir+os.sep+"parsnp.snps.mblocks"
+                command = "FastTreeMP -nt -quote -gamma -slow -boot 100 "+shlex.quote(outputDir+os.sep+"parsnp.snps.mblocks")
             else:
                 logger.info("FastTreeMP not found. Trying fasttree...")
-                command = "fasttree -nt -quote -gamma -slow -boot 100 "+outputDir+os.sep+"parsnp.snps.mblocks"
+                command = "fasttree -nt -quote -gamma -slow -boot 100 "+shlex.quote(outputDir+os.sep+"parsnp.snps.mblocks")
 
             run_logged_command(command, outputDir=outputDir, label="fasttree")
             shutil.move(f"{outputDir}/log/fasttree.out", f"{outputDir}/parsnp.tree")
@@ -2015,7 +2015,7 @@ SETTINGS:
                 mtreef = open(outputDir+os.sep+"parsnp.final.tree",'w')
                 mtreef.write(mftreef)
                 mtreef.close()
-                os.system("mv %s %s"%(outputDir+os.sep+"parsnp.final.tree",outputDir+os.sep+"parsnp.tree"))
+                shutil.move(outputDir+os.sep+"parsnp.final.tree", outputDir+os.sep+"parsnp.tree")
             except IOError:
                 logger.error("Cannot process {} output, skipping midpoint reroot..\n".format("fasttree" if args.use_fasttree else "RaxML"))
 
@@ -2119,5 +2119,5 @@ SETTINGS:
         rc = 0
         if binary_type == "osx":
             logger.info("Launching gingr..")
-            os.system("open -n %s --args %s/parsnp.ggr"%(use_gingr,outputDir))
+            os.system("open -n %s --args %s"%(shlex.quote(use_gingr),shlex.quote(outputDir+"/parsnp.ggr")))
 
