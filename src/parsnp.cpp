@@ -924,32 +924,42 @@ void Aligner::writeOutput(string psnp,vector<float>& coveragerow)
         Cluster ct = allclusters.at(z);
         if (ct.type == 1 && ct.mums.size() > 0 && doalign != 0 && tempalign2[z][0].size() > (this->c * 1))
         {
-            // Trim overlap w/ previous LCB, if any
-            int lcb_start = ct.start[0] + 1; // Inclusive
-            int lcb_end   = ct.end[0];       // Non-inclusive
-            int overlap = std::max(0, prev_end - lcb_start);
+            // Trim overlap w/ previous LCBs, if any: drop the leading alignment columns that hold
+            // reference bases an earlier LCB already covers.
+            int lcb_start = ct.start[0] + 1; // first reference base, 1-based
+            int lcb_end   = ct.end[0];       // last reference base, 1-based
+            int overlap = std::max(0, prev_end - lcb_start + 1);
             if (overlap > 0)
             {
-                int cols_to_trim = 0;
-                int pos = 0;
-                while (overlap)
+                const string refrow = tempalign2[z][0];
+                size_t cols_to_trim = 0;
+                for (int refbases = 0; cols_to_trim < refrow.size() && refbases < overlap; cols_to_trim++)
                 {
-                    if (tempalign2[z][0][pos] != '-')
-                        overlap--;
-                    cols_to_trim++;
+                    if (refrow[cols_to_trim] != '-')
+                        refbases++;
                 }
                 for (ssize i = 0; i < nnum; i++)
                 {
-                    for (overlap=0, pos = 0; pos < tempalign2[z][i].size(); pos++)
+                    string& row = tempalign2[z][i];
+                    size_t ncols = std::min(cols_to_trim, row.size());
+                    int bases = 0; // bases of genome i in the trimmed columns
+                    for (size_t pos = 0; pos < ncols; pos++)
                     {
-                        if (tempalign2[z][0][pos] != '-')
-                            overlap++;
+                        if (row[pos] != '-')
+                            bases++;
                     }
-                    ct.start[i] += overlap;
-                    tempalign2[z][i].erase(0, cols_to_trim);
+                    if ( ct.mums.at(0).isforward.at(i) )
+                        ct.start.at(i) += bases;
+                    else
+                    {
+                        // a reverse-strand row starts at the high end of its interval
+                        ct.start.at(i) -= bases;
+                        ct.mums.front().end.at(i) -= bases;
+                    }
+                    row.erase(0, ncols);
                 }
             }
-            prev_end = lcb_end;
+            prev_end = std::max(prev_end, lcb_end);
 
             if (tempalign2[z][0].size() > this->c * 1)
             {
