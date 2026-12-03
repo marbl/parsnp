@@ -1513,7 +1513,7 @@ void Aligner::setMums1(TRegion r1, vector<TMum>& mums, bool anchors = true, bool
         minsize = int(ceil(limit));
     }
 
-    IRegion* rs = new IRegion[this->n];
+    IRegion* rs = new IRegion[this->n](); // zeroed: the buffers are freed below even if never allocated
 
     //record current position
     ssize partpos = 0;
@@ -1537,6 +1537,8 @@ void Aligner::setMums1(TRegion r1, vector<TMum>& mums, bool anchors = true, bool
             }
         }
         
+        free(rs[0].sequence); // from the previous partition of the reference
+        free(rs[0].rc);
         rs[0].sequence = (char *)calloc( p+10, sizeof(char));
         rs[0].rc = (char *)calloc( p+10, sizeof(char));
         strcpy(rs[0].sequence,(char *)this->genomes.at(0).substr(r1.start.at(0) + partpos,p).append(1,(char)5).c_str());
@@ -1853,8 +1855,8 @@ void Aligner::setMums1(TRegion r1, vector<TMum>& mums, bool anchors = true, bool
     
     for ( ssize a = 0; a < n; a++)
     {
-        delete rs[a].sequence;
-        delete rs[a].rc;
+        free(rs[a].sequence); // allocated with calloc
+        free(rs[a].rc); // allocated with calloc
     }
     
     delete[] rs;
@@ -1896,7 +1898,7 @@ void Aligner::setMumi(TRegion r1, vector<TMum>& mums, bool anchors = true, bool 
         limit = Calculator(sOutput,sOutput.length(),r1.slength);
         minsize = int(ceil(limit));
     }
-    IRegion* rs = new IRegion[this->n];
+    IRegion* rs = new IRegion[this->n](); // zeroed: the buffers are freed below even if never allocated
     //record current position
     ssize partpos = 0;
     
@@ -1921,6 +1923,8 @@ void Aligner::setMumi(TRegion r1, vector<TMum>& mums, bool anchors = true, bool 
             }
         }
         
+        free(rs[0].sequence); // from the previous partition of the reference
+        free(rs[0].rc);
         rs[0].sequence = (char *)calloc( p+10, sizeof(char));
         rs[0].rc = (char *)calloc( p+10, sizeof(char));
         
@@ -2105,8 +2109,8 @@ void Aligner::setMumi(TRegion r1, vector<TMum>& mums, bool anchors = true, bool 
     
     for ( ssize a = 0; a < n; a++)
     {
-        delete rs[a].sequence;
-        delete rs[a].rc;
+        free(rs[a].sequence); // allocated with calloc
+        free(rs[a].rc); // allocated with calloc
     }
     
     delete[] rs;
