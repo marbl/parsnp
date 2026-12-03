@@ -1700,12 +1700,13 @@ void Aligner::setMums1(TRegion r1, vector<TMum>& mums, bool anchors = true, bool
         delete[] Master;
         delete [] MasterRC;
         delete[] Pair;
+        delete[] PairRC;
         for ( ssize i = 0; i < this->n-1; i++)
         {
-            delete SPF[i].MSP;
-            delete SPR[i].MSP;
-            delete SPF[i].forward;
-            delete SPR[i].forward;
+            delete[] SPF[i].MSP;
+            delete[] SPR[i].MSP;
+            delete[] SPF[i].forward;
+            delete[] SPR[i].forward;
         }
         delete [] tempMSP;
         delete [] SPF;
@@ -1843,6 +1844,12 @@ void Aligner::setMums1(TRegion r1, vector<TMum>& mums, bool anchors = true, bool
             }
         }
 
+        // every candidate MUM holds two malloc'd arrays of n entries that were never released
+        for (size_t i = 0; i < list_mums.size(); i++)
+        {
+            free(list_mums[i].forward);
+            free(list_mums[i].DSP);
+        }
         firstrun = false;
         time ( &end);
         dif = difftime(end,start);
@@ -2091,8 +2098,8 @@ void Aligner::setMumi(TRegion r1, vector<TMum>& mums, bool anchors = true, bool 
                 delete []  SPF[0].MSP;
                 delete [] SPR[0].forward;
                 delete []  SPR[0].MSP;
-                delete SPF;
-                delete SPR;
+                delete [] SPF;
+                delete [] SPR;
                 
             }
         }
