@@ -1,0 +1,87 @@
+name: tests
+
+on:
+  push:
+    branches: [master]
+  pull_request:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: tests-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  build-and-test:
+    name: Build from source and run pytest (Linux)
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+
+      # Build with the system toolchain before any conda environment is active, so that
+      # ${CONDA_PREFIX}/lib in src/Makefile.am does not pull conda's libstdc++ into the link.
+      - name: Install build tools
+        run: |
+          sudo apt-get update
+          # valgrind is used by the memory-leak test of parsnp_core, where that test is present
+          sudo apt-get install -y build-essential autoconf automake libtool valgrind
+
+      - name: Build libMUSCLE
+        working-directory: muscle
+        run: |
+          ./autogen.sh
+          ./configure --prefix="$PWD" CXXFLAGS='-fopenmp'
+          make -j"$(nproc)" install
+
+      - name: Build parsnp_core
+        run: |
+          ./autogen.sh
+          ./configure
+          # Plain `make`: src/Makefile.am links the libraries after the objects, which Ubuntu's
+          # --as-needed linker requires.
+          make
+          make install
+          test -x bin/parsnp_core
+          ldd bin/parsnp_core
+          if ldd bin/parsnp_core | grep -q "not found"; then exit 1; fi
+
+      - name: Install runtime and test dependencies
+        uses: mamba-org/setup-micromamba@v2
+        with:
+          environment-name: parsnp-test
+          create-args: >-
+            python=3.10
+            numpy<2
+            biopython
+            tqdm
+            dendropy
+            pyspoa
+            harvesttools
+            raxml
+            fasttree
+            phipack
+            mash
+            fastani
+            pytest
+          condarc: |
+            channels:
+              - conda-forge
+              - bioconda
+            channel_priority: strict
+
+      - name: Run tests on examples/mers_virus
+        shell: bash -el {0}
+        env:
+          # The tests must use the parsnp_core built above, never an installed one.
+          PARSNP_CORE: ${{ github.workspace }}/bin/parsnp_core
+        run: |
+          set -o pipefail
+          python -m pytest tests -v -rs | tee pytest.log
+          # Everything the tests need is installed above, so a skipped test means the job is not
+          # testing what it claims to.
+          if grep -Eq "^=+ .*[0-9]+ skipped" pytest.log; then
+            echo "::error::tests were skipped; see the SKIPPED lines above"
+            exit 1
+          fi
