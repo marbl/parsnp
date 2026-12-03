@@ -1377,8 +1377,10 @@ done;
     # Selects the reference:
     autopick_ref = False
     if (not ref and not query) or not input_files:
-        logger.critical("No seqs provided, yet required. exit!")
-        sys.exit(0)  # TODO Should this exit value be 0?
+        logger.critical(
+            "No reference (-r or -g) or query (-q) genome given. "
+            "Parsnp needs a reference (use '-r !' to pick one at random) and at least one genome (-d).")
+        sys.exit(1)
     elif not ref and query:
         logger.warning("No reference genome specified, going to autopick from input as closest to %s\n"%(query))
         autopick_ref = True
