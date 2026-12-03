@@ -179,11 +179,27 @@ def xmfa_to_maf(xmfa_path, maf_path, all_input_paths):
             idx_to_fname[parsed_info[0]] = fname
 
     fname_to_info = defaultdict(list)
+    ref_named = {}  # path -> sequence content, for every input that carries the reference's file name
     for f in all_input_paths:
         fname = Path(f).name
         if fname.endswith(".ref"):
             fname = fname[:-4]
-        fname_to_info[fname] = [SeqInfo(rec.id.split(" ")[0], len(rec.seq)) for rec in fasta_records(f)]
+        records = list(fasta_records(f))
+        fname_to_info[fname] = [SeqInfo(rec.id.split(" ")[0], len(rec.seq)) for rec in records]
+        if fname == ref_fname:
+            ref_named[str(f)] = sorted(str(rec.seq).upper() for rec in records)
+
+    # The reference is written to the MAF once, so a genome with the reference's file name is skipped
+    # below. That is what we want for a copy of the reference in the genome directory, but a different
+    # genome that only shares the name would silently go missing: say so.
+    ref_paths = [f for f in ref_named if f.endswith(".ref")]
+    if ref_paths and sum(1 for name in idx_to_fname.values() if name == ref_fname) > 1:
+        for f, seqs in ref_named.items():
+            if f not in ref_paths and seqs != ref_named[ref_paths[0]]:
+                logger.warning(
+                    f"{f} has the same file name as the reference but a different sequence. It is in "
+                    "parsnp.xmfa but is left out of parsnp.maf, where its name would clash with the "
+                    "reference. Rename the file to include it.")
 
     seqid_pattern = re.compile(r'^cluster(\d+) s(\d+):p(\d+)')
     with open(maf_path, 'w') as maf_out:
