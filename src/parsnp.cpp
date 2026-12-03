@@ -598,8 +598,6 @@ void Aligner::writeOutput(string psnp,vector<float>& coveragerow)
     }
     xmfafile << "#IntervalCount " << total_clusters << endl;
     
-    string mumfile2 = "allmums.out";
-    ofstream mumfile(mumfile2.c_str());
     std::vector< vector<string> > tempalign2(allclusters.size(),std::vector<string>(nnum));//[allclusters.size()][nnum];
     int numt = this->cores;
     int z = 0;
