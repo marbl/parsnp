@@ -189,24 +189,58 @@ def xmfa_to_maf(xmfa_path, maf_path, all_input_paths):
     with open(maf_path, 'w') as maf_out:
         maf_out.write("##maf version=1 program=parsnp\n")
         for aln in AlignIO.parse(xmfa_path, "mauve"):
+            rows = []  # (file name, contig index, offset in contig, strand, aligned sequence)
             for rec_idx, rec in enumerate(aln):
-                aln_len = rec.annotations["end"] - rec.annotations["start"]
                 cluster_idx, contig_idx, startpos = [int(x) for x in seqid_pattern.match(rec.id).groups()]
                 fname = idx_to_fname[rec.name]
-                if rec_idx == 0:
-                    maf_out.write(f"a cluster={cluster_idx}\n")
-                elif fname == ref_fname:
+                if rec_idx > 0 and fname == ref_fname:
                     continue
-                rec_info = fname_to_info[fname][contig_idx-1]
-                if rec.annotations["strand"] == -1:
-                    startpos = rec_info.seq_length - startpos
-                maf_out.write(f"s\t{'.'.join(fname.split('.')[:-1])}{sample_delim}{rec_info.cid}")
-                maf_out.write(f"\t{startpos}")
-                maf_out.write(f"\t{aln_len}")
-                maf_out.write(f"\t{'+' if rec.annotations['strand'] == 1 else '-'}")
-                maf_out.write(f"\t{rec_info.seq_length}")
-                maf_out.write(f"\t{rec.seq}\n")
-            maf_out.write("\n")
+                rows.append((fname, contig_idx, startpos, rec.annotations["strand"], str(rec.seq)))
+
+            # parsnp_core concatenates the contigs of the reference, so one LCB can run from one contig
+            # into the next. A MAF row describes part of a single sequence: cut the block at the columns
+            # where the reference row (always the first, always forward) enters another contig.
+            ref_name, ref_contig, ref_pos, _, ref_seq = rows[0]
+            ref_contigs = fname_to_info[ref_name]
+            pieces = [[0, len(ref_seq), ref_contig, ref_pos]]  # [first column, end column, contig, offset]
+            for col, base in enumerate(ref_seq):
+                if base == '-':
+                    continue
+                while ref_pos >= ref_contigs[ref_contig-1].seq_length and ref_contig < len(ref_contigs):
+                    ref_contig += 1
+                    ref_pos = 0
+                    if col > pieces[-1][0]:
+                        pieces[-1][1] = col
+                        pieces.append([col, len(ref_seq), ref_contig, ref_pos])
+                    else:
+                        pieces[-1][2:] = [ref_contig, ref_pos]
+                ref_pos += 1
+
+            for first_col, end_col, piece_contig, piece_pos in pieces:
+                maf_out.write(f"a cluster={cluster_idx}\n")
+                for row_idx, (fname, contig_idx, startpos, strand, seq) in enumerate(rows):
+                    piece_seq = seq[first_col:end_col]
+                    piece_len = len(piece_seq) - piece_seq.count('-')
+                    if piece_len == 0:
+                        continue  # this genome has only gaps in this part of the block
+                    if row_idx == 0:
+                        contig_idx, startpos = piece_contig, piece_pos
+                        rec_info = fname_to_info[fname][contig_idx-1]
+                    else:
+                        rec_info = fname_to_info[fname][contig_idx-1]
+                        bases_before = first_col - seq.count('-', 0, first_col)
+                        if strand == -1:
+                            # s<contig>:p<offset> of a reverse row is where it ends on the forward strand
+                            startpos = rec_info.seq_length - startpos + bases_before
+                        else:
+                            startpos += bases_before
+                    maf_out.write(f"s\t{'.'.join(fname.split('.')[:-1])}{sample_delim}{rec_info.cid}")
+                    maf_out.write(f"\t{startpos}")
+                    maf_out.write(f"\t{piece_len}")
+                    maf_out.write(f"\t{'+' if strand == 1 else '-'}")
+                    maf_out.write(f"\t{rec_info.seq_length}")
+                    maf_out.write(f"\t{piece_seq}\n")
+                maf_out.write("\n")
     return
 
 #TODO Merge run fns
