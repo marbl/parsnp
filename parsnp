@@ -8,6 +8,7 @@
 import os, sys, string, random, subprocess, time, operator, math, datetime, numpy #pysam
 from collections import defaultdict, namedtuple, Counter
 import shutil
+import fnmatch
 import multiprocessing
 import shlex
 import bisect
@@ -856,7 +857,68 @@ def check_for_dependencies(use_phipack, use_fasttree):
         sys.exit(1)
 
 
-def create_output_directory(output_dir, overwrite=False):
+# Everything a Parsnp run (this version or an older one) leaves at the top of its output directory.
+PARSNP_OUTPUT_DIRS = {"config", "log", "partition", "tmp", "blocks"}
+PARSNP_OUTPUT_PATTERNS = ("parsnp.*", "parsnpAligner.*", "psnn.ini", "all.mumi", "all_mumi.ini", "fastANI.tsv",
+                          "alltogether.fasta", "*.ref", "*.reps", "*.aln",
+                          "RAxML_*", ".DS_Store")
+
+
+def _is_same_or_inside(child, parent):
+    '''True if `child` is `parent` or lies below it. Compares files, not strings, so it also holds on
+    case-insensitive file systems and through symlinks.'''
+    cur = os.path.realpath(child)
+    while True:
+        try:
+            if os.path.samefile(cur, parent):
+                return True
+        except OSError:
+            pass
+        up = os.path.dirname(cur)
+        if up == cur:
+            return False
+        cur = up
+
+
+def overwrite_refusal(path, input_paths=()):
+    '''
+    Why --fo/--force-overwrite must not delete `path`, or None if it may: `path` has to be an empty
+    directory, or a directory in which every entry is something a Parsnp run writes and that has the
+    layout of a run. It must not be a symlink, nor hold the working directory or an input of this run.
+    '''
+    path = os.path.normpath(path)   # "link/" names the link's target; test the link itself
+    if os.path.islink(path):
+        return "it is a symbolic link"
+    if not os.path.isdir(path):
+        return "it is not a directory"
+    if _is_same_or_inside(os.getcwd(), path):
+        return "the current working directory is inside it"
+    for inp in input_paths:
+        if inp and os.path.exists(inp) and _is_same_or_inside(inp, path):
+            return f"the input {inp} is inside it"
+    entries = os.listdir(path)
+    if not entries:
+        return None
+    unknown = sorted(
+        e for e in entries
+        if not (e in PARSNP_OUTPUT_DIRS and os.path.isdir(os.path.join(path, e)) and not os.path.islink(os.path.join(path, e)))
+        and not (any(fnmatch.fnmatchcase(e, pat) for pat in PARSNP_OUTPUT_PATTERNS)
+                 and os.path.isfile(os.path.join(path, e))))
+    if unknown:
+        shown = ", ".join(unknown[:5]) + (", ..." if len(unknown) > 5 else "")
+        return f"it contains entries that Parsnp does not write ({shown})"
+    is_run = ({"config", "log"} <= set(entries)
+              or any(e in entries for e in ("parsnp.xmfa", "parsnp.ggr", "parsnpAligner.log", "parsnpAligner.ini")))
+    if not is_run:
+        return "it does not have the layout of a Parsnp output directory"
+    return None
+
+
+def looks_like_parsnp_output(path):
+    return overwrite_refusal(path) is None
+
+
+def create_output_directory(output_dir, overwrite=False, input_paths=()):
     '''
     Function to make the output directory and the 'tmp' subdirectory based on the command-line arguments.
 
@@ -872,6 +934,15 @@ def create_output_directory(output_dir, overwrite=False):
 
     if os.path.exists(output_dir):
         if overwrite:
+            # --fo deletes the whole directory, so only do that to something that is empty or was
+            # written by parsnp; "-o ~/data --fo" must not wipe the user's files.
+            refusal = overwrite_refusal(output_dir, input_paths)
+            if refusal:
+                logger.critical(
+                    f"Refusing to overwrite {output_dir}: {refusal}. --force-overwrite only deletes an empty "
+                    "directory or the output of a previous Parsnp run. Remove it yourself or choose another "
+                    "output directory.")
+                sys.exit(1)
             logger.warning(f"Output directory {output_dir} exists, all results will be overwritten")
             shutil.rmtree(output_dir)
         else:
@@ -1428,7 +1499,9 @@ if __name__ == "__main__":
         sys.exit(1)
 
     # 3) Create output dir
-    outputDir = create_output_directory(outputDir, args.force_overwrite)
+    outputDir = create_output_directory(
+        outputDir, args.force_overwrite,
+        input_paths=[p for p in [ref, query] + list(input_files or []) + list(args.genbank or []) if p and p != "!"])
 
     # 4) Process all input files:
     #   -- 'input_files' here is args.sequences
