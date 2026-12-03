@@ -2334,68 +2334,44 @@ bool Aligner::setUnalignableRegions( void )
     string unalignfile = this->outdir+"/parsnp.unalign";
     ofstream unalnfile ( unalignfile.c_str());
 
-    bool stop = 0;
+    // One region per genome per round, until a whole round finds nothing. (Stopping as soon as the
+    // last genome ran out truncated the regions of every other genome.)
+    bool found = 1;
     
     vector<long> lastpos(this->mumlayout.size(),0);
-    while ( !stop )
+    while ( found )
     {
-        
+        found = 0;
         for ( ssize k = 0; k < this->n; k++)
         {
+            // next run of unaligned positions [startpos,endpos], both 0-based and inclusive
             long startpos = -1;
             long endpos = -1;
             
-            
-            for( long m = lastpos.at(k); m < this->mumlayout[k].size(); m++)
+            long m = lastpos.at(k);
+            for( ; m < long(this->mumlayout[k].size()); m++)
             {
                 if ( this->mumlayout[k][m] == 0 )
                 {
-                    
                     this->mumlayout[k][m] = 1;
                     if (startpos < 0)
-                    {
                         startpos = m;
-                        endpos = m;
-                    }
-                    else
-                        endpos +=1;
-                    
+                    endpos = m;
                 }
-                else
-                {
-                    if (startpos >= 0)
-                    {
-                        lastpos.at(k) = endpos+1;
-                        break;
-                    }
-                    else
-                        continue;
-                }
+                else if (startpos >= 0)
+                    break;
             }
-            if (startpos != endpos)
-            {                
-                unalnfile << ">" << k+1  << ":" << startpos << "-" << endpos << " + " << this->fasta.at(k).substr(0,this->fasta.at(k).size()) << endl;
-                string  s1 =  this->genomes[k].substr(startpos, endpos-startpos);
+            lastpos.at(k) = m;
+            if (startpos < 0)
+                continue;
 
-                long pos = 0;
-                while ( pos+80 < s1.size() )
-                {
-                    
-                    unalnfile << s1.substr(pos,80) << endl;
-                    pos = pos + 80;
-                }
-                if ( pos + 1 < s1.size() )
-                    unalnfile << s1.substr(pos,s1.size()) << endl;
-                if (s1.size() == 0)
-		{
-		  unalnfile << "-" << endl;
-		}
-                unalnfile << "=" << endl;
-                
-            }
-            else if (startpos == -1 && k == this->n-1)
-                stop = 1;
-            
+            found = 1;
+            unalnfile << ">" << k+1  << ":" << startpos << "-" << endpos << " + " << this->fasta.at(k) << endl;
+            // endpos is inclusive: the region is endpos-startpos+1 long, single-base regions included
+            string  s1 =  this->genomes[k].substr(startpos, endpos-startpos+1);
+            for ( size_t pos = 0; pos < s1.size(); pos += 80 )
+                unalnfile << s1.substr(pos,80) << endl;
+            unalnfile << "=" << endl;
         }
     }
     
