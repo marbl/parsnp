@@ -63,6 +63,7 @@
 #include <algorithm>
 #include <sstream>
 #include <iomanip>
+#include <limits>
 #include <map>
 #include <sstream>
 
@@ -3005,9 +3006,12 @@ int main ( int argc, char* argv[] )
         
         file.seekg(0,ios_base::end);
         file.seekg(0, ios_base::beg);
-        file.getline( header, 2500 );
+        // std::getline, not istream::getline into a fixed buffer: a header line longer than the
+        // buffer set failbit, and every read after it failed (the genome came out empty or cut short).
+        string header_line;
+        getline( file, header_line );
         header_to_index[fname] = i;
-        headers.push_back(header);
+        headers.push_back(header_line);
         fasta.push_back( fname);//header );
         unsigned int seqcount = 1;
         acount = 0;
@@ -3134,8 +3138,8 @@ int main ( int argc, char* argv[] )
                     genome.append("N");
                     break;
                 case '>':
-                    char tmpbuf[2520];
-                    file.getline( tmpbuf, 2500 );
+                    // skip the rest of the header line, however long it is (see header_line above)
+                    file.ignore( numeric_limits<streamsize>::max(), '\n' );
                     sstm2.str("");
                     sstm2.clear();
                     // if (ncount+ccount+tcount+acount+gcount < 1000)
