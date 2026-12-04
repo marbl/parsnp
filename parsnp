@@ -1010,15 +1010,16 @@ def readfa(fp):
         if not last: # the first record or a record following a fastq
             for l in fp: # search for the start of the next record
                 if l[0] == '>': # fasta header line
-                    last = l[:-1] # save this line
+                    last = l.rstrip("\r\n") # save this line
                     break
         if not last: break
         name, seqs, last = last[1:].partition(" ")[0], [], None
         for l in fp: # read the sequence
             if l[0] in '>':
-                last = l[:-1]
+                last = l.rstrip("\r\n")
                 break
-            seqs.append(l[:-1])
+            # not l[:-1]: the last line of a file need not end in a newline, and that dropped a base
+            seqs.append(l.rstrip("\r\n"))
 
         yield name, ''.join(seqs) # yield a fasta record
         if not last: break
