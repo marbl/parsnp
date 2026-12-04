@@ -23,6 +23,11 @@ RECIPES = {
     "junction": [(5500, 33, 1, 0, 1, 1), (5501, 21, 2, 1, 2, 3), (5502, 6, 0, 0, 2, 1)],
     "nested": [(17200, 5, 1, 0, 2, 3), (17201, 41, 0, 0, 2, 2), (17202, 32, 1, 0, 2, 5)],
 }
+# The same sets with every contig of every genome reverse-complemented, as a check of reverse-strand
+# coordinates in general. They do not reach the trimming of a reverse-strand row: no trimmed LCB with
+# such a row turned up in about 5,600 generated sets, although reverse-strand rows are common in them.
+for _name in ("junction", "nested"):
+    RECIPES[_name + "_reversed"] = RECIPES[_name]
 
 
 def revcomp(s):
@@ -83,12 +88,15 @@ def test_every_xmfa_record_matches_its_coordinates(run_parsnp, tmp_path, recipe)
     contigs = {}   # file name -> contig sequences, in file order
     for n, spec in enumerate(RECIPES[recipe]):
         recs = variant(ancestor, *spec)
+        if recipe.endswith("_reversed"):
+            recs = [(hdr, revcomp(seq)) for hdr, seq in recs]
         contigs[f"v{n}.fna"] = [seq for _, seq in recs]
         with open(genomes / f"v{n}.fna", "w") as fh:
             for hdr, seq in recs:
                 fh.write(f">{hdr}\n")
                 fh.writelines(seq[i:i + 70] + "\n" for i in range(0, len(seq), 70))
-    _, out = run_parsnp("-r", MERS_REF_FNA, "-d", genomes, "-c", "-p", 2, "--skip-phylogeny", "--no-maf")
+    _, out = run_parsnp("-r", MERS_REF_FNA, "-d", genomes, "-c", "-u", "-p", 2, "--skip-phylogeny", "--no-maf",
+                        "--no-partition")
     ref = next(out.glob("*.ref"))
     contigs[ref.name] = [seq.upper() for _, seq in read_fasta(ref)]
 
@@ -97,7 +105,9 @@ def test_every_xmfa_record_matches_its_coordinates(run_parsnp, tmp_path, recipe)
     records = re.findall(r"(?m)^> ?(\d+):(\d+)-(\d+) ([+-]) cluster\d+ s(\d+):p(\d+)\n((?:[^>=#].*\n)*)", xmfa)
     assert len(records) > 20
     ref_intervals = []
+    aligned = {name: [] for name in contigs}   # 1-based inclusive, in the coordinates of the whole file
     for idx, start, end, strand, contig, pos, body in records:
+        aligned[names[idx]].append((int(start), int(end)))
         start, end, pos = int(start), int(end), int(pos)
         bases = body.replace("\n", "").replace("-", "").upper()
         where = f"{names[idx]}:{start}-{end}"
@@ -110,3 +120,28 @@ def test_every_xmfa_record_matches_its_coordinates(run_parsnp, tmp_path, recipe)
     ref_intervals.sort()
     overlaps = [(a, b) for a, b in zip(ref_intervals, ref_intervals[1:]) if b[0] <= a[1]]
     assert not overlaps, f"LCBs overlap on the reference: {overlaps[:3]}"
+
+    # Nothing may be lost by trimming: every base of a genome is in an LCB or in parsnp.unalign.
+    # (Checked for single-contig genomes, whose file coordinates are those of the XMFA.)
+    unaligned = {name: [] for name in contigs}   # 0-based inclusive start, sequence
+    for chunk in (out / "parsnp.unalign").read_text().split("=\n"):
+        if chunk.strip():
+            header, _, body = chunk.partition("\n")
+            m = re.match(r">\d+:(\d+)-(\d+) \+ (\S+)$", header)
+            unaligned[m.group(3)].append((int(m.group(1)), body.replace("\n", "")))
+    checked = 0
+    for name, seqs in contigs.items():
+        if len(seqs) != 1:
+            continue
+        checked += 1
+        covered = [False] * len(seqs[0])
+        for start, end in aligned[name]:
+            covered[start - 1:end] = [True] * (end - start + 1)
+        for start, seq in unaligned[name]:
+            assert seq.upper() == seqs[0][start:start + len(seq)], f"{name}: unaligned record at {start} is wrong"
+            assert not any(covered[start:start + len(seq)]), f"{name}: unaligned record at {start} is in an LCB"
+        for start, seq in unaligned[name]:
+            covered[start:start + len(seq)] = [True] * len(seq)
+        missing = [i for i, c in enumerate(covered) if not c]
+        assert not missing, f"{name}: {len(missing)} bases in neither parsnp.xmfa nor parsnp.unalign, e.g. {missing[:5]}"
+    assert checked >= 1

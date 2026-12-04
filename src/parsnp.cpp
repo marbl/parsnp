@@ -502,6 +502,26 @@ void Aligner::filterRandomClustersSimple1( void )
 // input: prefix
 // output: XMFA file, alignment coverages per genome
 /////////////////////////////////////////
+// Positions [from, to) of genome g are in no LCB of the output: setUnalignableRegions reports the
+// positions whose mumlayout entry is 0. The last entry is a sentinel and stays set.
+void Aligner::markUnaligned(int g, long from, long to)
+{
+    long limit = long(this->mumlayout[g].size()) - 1;
+    for (long m = std::max(0L, from); m < to && m < limit; m++)
+        this->mumlayout[g][m] = 0;
+}
+
+// Positions [from, to) of genome g are in an LCB of the output. Until here only the MUMs are marked,
+// which left every aligned base between two MUMs of an LCB (each SNP, for a start) listed as unaligned.
+// They are applied by setUnalignableRegions, after every markUnaligned: a base dropped from one LCB
+// can be inside another.
+void Aligner::markAligned(int g, long from, long to)
+{
+    vector<long> span(3);
+    span[0] = g; span[1] = from; span[2] = to;
+    this->alignedSpans.push_back(span);
+}
+
 // {{{ void Aligner::writeOutput(string psnp, vector<float>& coveragerow)
 void Aligner::writeOutput(string psnp,vector<float>& coveragerow)
 {
@@ -921,6 +941,17 @@ void Aligner::writeOutput(string psnp,vector<float>& coveragerow)
     for ( ssize z = 0; z < allclusters.size(); z++)
     {
         Cluster ct = allclusters.at(z);
+        if (ct.type == 1 && ct.mums.size() > 0 && doalign != 0 && tempalign2[z][0].size() <= (this->c * 1))
+        {
+            // An LCB too short to be written: its bases are in no LCB of the output.
+            for (ssize i = 0; i < nnum; i++)
+            {
+                if ( ct.mums.at(0).isforward.at(i) )
+                    this->markUnaligned(i, ct.start.at(i), ct.end.at(i));
+                else
+                    this->markUnaligned(i, ct.mums.back().start.at(i), ct.mums.front().end.at(i));
+            }
+        }
         if (ct.type == 1 && ct.mums.size() > 0 && doalign != 0 && tempalign2[z][0].size() > (this->c * 1))
         {
             // Trim overlap w/ previous LCBs, if any: drop the leading alignment columns that hold
@@ -947,21 +978,50 @@ void Aligner::writeOutput(string psnp,vector<float>& coveragerow)
                         if (row[pos] != '-')
                             bases++;
                     }
+                    // The reference's trimmed bases are in an earlier LCB. Those of the other genomes
+                    // usually are not (they come from another locus), so they are no longer aligned
+                    // anywhere: mark them so that they are reported in parsnp.unalign.
+                    long first_trimmed;
                     if ( ct.mums.at(0).isforward.at(i) )
+                    {
+                        first_trimmed = ct.start.at(i);
                         ct.start.at(i) += bases;
+                    }
                     else
                     {
                         // a reverse-strand row starts at the high end of its interval
+                        first_trimmed = ct.mums.front().end.at(i) - bases;
                         ct.start.at(i) -= bases;
                         ct.mums.front().end.at(i) -= bases;
                     }
+                    if (i > 0)
+                        this->markUnaligned(i, first_trimmed, first_trimmed + bases);
                     row.erase(0, ncols);
                 }
             }
             prev_end = std::max(prev_end, lcb_end);
 
+            if (tempalign2[z][0].size() <= this->c * 1)
+            {
+                // too short to be written once trimmed: its bases are not aligned anywhere either
+                for (ssize i = 0; i < nnum; i++)
+                {
+                    if ( ct.mums.at(0).isforward.at(i) )
+                        this->markUnaligned(i, ct.start.at(i), ct.end.at(i));
+                    else
+                        this->markUnaligned(i, ct.mums.back().start.at(i), ct.mums.front().end.at(i));
+                }
+            }
             if (tempalign2[z][0].size() > this->c * 1)
             {
+                // the intervals written to the XMFA header below
+                for (ssize i = 0; i < nnum; i++)
+                {
+                    if ( ct.mums.at(0).isforward.at(i) )
+                        this->markAligned(i, ct.start.at(i), ct.end.at(i));
+                    else
+                        this->markAligned(i, ct.mums.back().start.at(i), ct.mums.front().end.at(i));
+                }
                 sprintf(b,"%d",(int)z+1);// C-style string formed without null
                 ofstream clcbfile;
                 if (recomb_filter)
@@ -2329,6 +2389,14 @@ bool Aligner::setInitialClusters( string anchorFileName )
 /////////////////////////////////////////
 bool Aligner::setUnalignableRegions( void )
 {
+    for (size_t a = 0; a < this->alignedSpans.size(); a++)
+    {
+        int g = int(this->alignedSpans[a][0]);
+        long limit = long(this->mumlayout[g].size()) - 1;
+        for (long m = std::max(0L, this->alignedSpans[a][1]); m < this->alignedSpans[a][2] && m < limit; m++)
+            this->mumlayout[g][m] = 1;
+    }
+
     string unalignfile = this->outdir+"/parsnp.unalign";
     ofstream unalnfile ( unalignfile.c_str());
 

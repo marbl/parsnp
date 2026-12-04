@@ -85,6 +85,19 @@ def test_every_base_outside_the_alignment_is_in_parsnp_unalign(unaligned_run):
         assert not missing, f"{name}: {len(missing)} bases in neither parsnp.xmfa nor parsnp.unalign, e.g. {missing[:5]}"
 
 
+def test_no_aligned_base_is_listed_as_unaligned(unaligned_run):
+    """Only the MUMs counted as aligned, so every base between two MUMs of an LCB (each SNP, for a start)
+    was written to parsnp.unalign although it is in the alignment."""
+    seqs, records, aligned, _ = unaligned_run
+    for name, seq in seqs.items():
+        in_lcb = [False] * len(seq)
+        for start, end in aligned[name]:
+            in_lcb[start - 1:end] = [True] * (end - start + 1)
+        both = [i for rname, start, _, rseq in records if rname == name
+                for i in range(start, start + len(rseq)) if in_lcb[i]]
+        assert not both, f"{name}: {len(both)} bases are in parsnp.xmfa and in parsnp.unalign, e.g. {both[:5]}"
+
+
 def test_regions_do_not_depend_on_which_genome_is_last(unaligned_run, tmp_path):
     """Output used to stop once the last genome had no regions left, cutting the others short.
 
