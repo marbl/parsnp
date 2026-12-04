@@ -696,6 +696,41 @@ def parse_args():
 ####################################################################################################
 #print("-g = <bool>: auto-launch (g)ingr? (default = NO)"
 
+RAXML_ILLEGAL_IN_NAMES = re.compile(r"[\s:,();\[\]']")
+
+
+def raxml_safe_alignment(alignment, tmp_dir):
+    """RAxML refuses a sequence name with whitespace or one of : , ( ) ; [ ] ' in it, and the names are
+    the genome file names. Returns (alignment to give RAxML, names): the alignment itself and {} if all
+    its names are fine, otherwise a copy in tmp_dir with placeholder names and {placeholder: name}."""
+    with open(alignment) as fh:
+        lines = fh.readlines()
+    if not any(l.startswith(">") and RAXML_ILLEGAL_IN_NAMES.search(l[1:].rstrip("\r\n")) for l in lines):
+        return alignment, {}
+    names = {}
+    safe = os.path.join(tmp_dir, "renamed.mblocks")
+    with open(safe, "w") as fh:
+        for l in lines:
+            if l.startswith(">"):
+                placeholder = f"parsnpTaxon{len(names) + 1}x"
+                names[placeholder] = l[1:].rstrip("\r\n")
+                l = f">{placeholder}\n"
+            fh.write(l)
+    return safe, names
+
+
+def restore_tree_names(tree_file, names):
+    """Put the names replaced by raxml_safe_alignment back into a Newick tree, quoted as Newick requires
+    for names with such characters."""
+    if not names:
+        return
+    with open(tree_file) as fh:
+        newick = fh.read()
+    newick = re.sub(r"parsnpTaxon\d+x", lambda m: "'" + names[m.group(0)].replace("'", "''") + "'", newick)
+    with open(tree_file, "w") as fh:
+        fh.write(newick)
+
+
 def unix_line_endings_copy(path, tmp_dir, n=0):
     """The path of a file harvesttools can read as GenBank: `path` itself, or a copy of it without
     carriage returns in tmp_dir if it has any. harvesttools never returns from a GenBank file with
@@ -1998,8 +2033,10 @@ SETTINGS:
                 break
         if not use_fasttree:
             with TemporaryDirectory() as raxml_output_dir:
-                command = "raxmlHPC-PTHREADS -m GTRCAT -p 12345 -T %d -s %s -w %s -n OUTPUT"%(threads,shlex.quote(outputDir+os.sep+"parsnp.snps.mblocks"), shlex.quote(raxml_output_dir))
+                raxml_input, raxml_names = raxml_safe_alignment(outputDir+os.sep+"parsnp.snps.mblocks", raxml_output_dir)
+                command = "raxmlHPC-PTHREADS -m GTRCAT -p 12345 -T %d -s %s -w %s -n OUTPUT"%(threads,shlex.quote(raxml_input), shlex.quote(raxml_output_dir))
                 run_logged_command(command, outputDir=outputDir, label="raxml")
+                restore_tree_names(f"{raxml_output_dir}/RAxML_bestTree.OUTPUT", raxml_names)
                 shutil.move(f"{raxml_output_dir}/RAxML_bestTree.OUTPUT", outputDir + os.sep + "parsnp.tree")
 
         else:
