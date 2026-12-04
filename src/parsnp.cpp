@@ -938,6 +938,7 @@ void Aligner::writeOutput(string psnp,vector<float>& coveragerow)
     }
 
     int prev_end = 0;
+    int written_clusters = 0;
     for ( ssize z = 0; z < allclusters.size(); z++)
     {
         Cluster ct = allclusters.at(z);
@@ -1138,10 +1139,35 @@ void Aligner::writeOutput(string psnp,vector<float>& coveragerow)
                     }
                 }
                 xmfafile << "=" << endl;
+                written_clusters++;
             }
         }
         else
             continue;
+    }
+    if (doalign != 0 && written_clusters != total_clusters)
+    {
+        // The header was written before the alignment, with the number of LCBs found. Those whose
+        // alignment is too short (at most c columns, before or after trimming) were not written.
+        xmfafile.close();
+        string tmpname = xmfasfile + ".tmp";
+        {
+            ifstream in ( xmfasfile.c_str() );
+            ofstream out ( tmpname.c_str() );
+            string line;
+            bool done = false;
+            while ( getline( in, line ) )
+            {
+                if (!done && line.compare(0, 15, "#IntervalCount ") == 0)
+                {
+                    out << "#IntervalCount " << written_clusters << endl;
+                    done = true;
+                }
+                else
+                    out << line << "\n";
+            }
+        }
+        rename( tmpname.c_str(), xmfasfile.c_str() );
     }
     
     

@@ -22,11 +22,13 @@ COMP = {"A": "T", "C": "G", "G": "C", "T": "A", "N": "N"}
 RECIPES = {
     "junction": [(5500, 33, 1, 0, 1, 1), (5501, 21, 2, 1, 2, 3), (5502, 6, 0, 0, 2, 1)],
     "nested": [(17200, 5, 1, 0, 2, 3), (17201, 41, 0, 0, 2, 2), (17202, 32, 1, 0, 2, 5)],
+    # reverse-complemented, this set has an LCB that is too short to be written
+    "short": [(1370, 41, 0, 1, 1, 2), (1371, 42, 0, 0, 2, 3), (1372, 4, 2, 1, 2, 1)],
 }
 # The same sets with every contig of every genome reverse-complemented, as a check of reverse-strand
 # coordinates in general. They do not reach the trimming of a reverse-strand row: no trimmed LCB with
 # such a row turned up in about 5,600 generated sets, although reverse-strand rows are common in them.
-for _name in ("junction", "nested"):
+for _name in ("junction", "nested", "short"):
     RECIPES[_name + "_reversed"] = RECIPES[_name]
 
 
@@ -118,6 +120,8 @@ def test_every_xmfa_record_matches_its_coordinates(run_parsnp, tmp_path, recipe)
         if idx == "1":
             ref_intervals.append((start, end))
     ref_intervals.sort()
+    # the header counts the LCBs that are in the file (one too short to be written used to be counted)
+    assert int(re.search(r"(?m)^#IntervalCount (\d+)", xmfa).group(1)) == len(ref_intervals) == xmfa.count("\n=")
     overlaps = [(a, b) for a, b in zip(ref_intervals, ref_intervals[1:]) if b[0] <= a[1]]
     assert not overlaps, f"LCBs overlap on the reference: {overlaps[:3]}"
 
