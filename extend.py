@@ -23,6 +23,19 @@ window_prop = 0.75
 IdPair = namedtuple('IdPair', 'gid cid')
 Segment = namedtuple("Segment", "idp start stop strand")
 
+def fasta_records(path):
+    """The records of a FASTA file. Blank lines before the first header are skipped, as parsnp_core
+    does: recent Biopython (seen with 1.88) refuses a file that starts with one. (Same as in the parsnp script.)"""
+    with open(path) as handle:
+        start = handle.tell()
+        line = handle.readline()
+        while line and not line.strip():
+            start = handle.tell()
+            line = handle.readline()
+        handle.seek(start)
+        yield from SeqIO.parse(handle, "fasta")
+
+
 def parse_xmfa_header(xmfa_file):
     index_to_gid = {}
     gid_to_index = {}
@@ -58,7 +71,7 @@ def index_input_sequences(xmfa_file, file_list):
                     gid_to_records[p.stem] = {}
                     gid_to_cid_to_index[p.stem] = {}
                     gid_to_index_to_cid[p.stem] = {}
-                    for idx, rec in enumerate(SeqIO.parse(str(p), "fasta")):
+                    for idx, rec in enumerate(fasta_records(str(p))):
                         gid_to_records[p.stem][rec.id] = rec
                         gid_to_cid_to_index[p.stem][rec.id] = idx + 1
                         gid_to_index_to_cid[p.stem][idx + 1] = rec.id

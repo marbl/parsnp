@@ -115,6 +115,19 @@ else:
 
 
 ######################################## Utility Functions #########################################
+def fasta_records(path):
+    """The records of a FASTA file. Blank lines before the first header are skipped, as parsnp_core
+    does: recent Biopython (seen with 1.88) refuses a file that starts with one."""
+    with open(path) as handle:
+        start = handle.tell()
+        line = handle.readline()
+        while line and not line.strip():
+            start = handle.tell()
+            line = handle.readline()
+        handle.seek(start)
+        yield from SeqIO.parse(handle, "fasta")
+
+
 def get_os():
     p = subprocess.Popen(
             "echo `uname`",
@@ -169,7 +182,7 @@ def xmfa_to_maf(xmfa_path, maf_path, all_input_paths):
         fname = Path(f).name
         if fname.endswith(".ref"):
             fname = fname[:-4]
-        fname_to_info[fname] = [SeqInfo(rec.id.split(" ")[0], len(rec.seq)) for rec in SeqIO.parse(f, "fasta")]
+        fname_to_info[fname] = [SeqInfo(rec.id.split(" ")[0], len(rec.seq)) for rec in fasta_records(f)]
 
     seqid_pattern = re.compile(r'^cluster(\d+) s(\d+):p(\d+)')
     with open(maf_path, 'w') as maf_out:
@@ -823,7 +836,7 @@ def process_input_files(cmd_args, input_files):
         bad_files = set()
         for f in input_files + ([ref] if ref and ref != "!" else []):
             try:
-                records = list(SeqIO.parse(f, "fasta"))
+                records = list(fasta_records(f))
             except:
                 logger.error("{} is an invalid sequence file!".format(f))
                 bad_files.add(f)
@@ -974,7 +987,7 @@ def parse_input_files(input_files, curated, validate_input):
         # If biopython cannot parse the input as a fasta, kick it out of the list and move on:
         if validate_input:
             try:
-                record = list(SeqIO.parse(input_file, "fasta"))
+                record = list(fasta_records(input_file))
                 if len(record) == 0:
                     input_files.remove(input_file)
                     logger.error(f"{input_file} is an empty file!")

@@ -2984,6 +2984,13 @@ int main ( int argc, char* argv[] )
         // buffer set failbit, and every read after it failed (the genome came out empty or cut short).
         string header_line;
         getline( file, header_line );
+        // Blank lines before the first header are not the header: taking one as such left the genome
+        // with an empty name and made its real header line start a second contig.
+        while ( file && header_line.find_first_not_of(" \t\r") == string::npos )
+            getline( file, header_line );
+        // a file with Windows line endings
+        if ( !header_line.empty() && header_line[header_line.size()-1] == '\r' )
+            header_line.erase(header_line.size()-1);
         header_to_index[fname] = i;
         headers.push_back(header_line);
         fasta.push_back( fname);//header );
