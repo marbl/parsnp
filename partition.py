@@ -61,6 +61,35 @@ def interval_intersection(A: List[IntervalType], B: List[IntervalType]) -> List[
     return ans
 
 
+# All reference intervals are kept under this one key: see get_interval.
+REF_KEY = 1
+
+
+def reference_contig_lengths(xmfa_file: str) -> List[int]:
+    """
+    Lengths of the reference's contigs, in the order parsnp_core read them, for the partition output
+    directory that holds xmfa_file. Empty if they cannot be found.
+    """
+    ini = os.path.join(os.path.dirname(xmfa_file), "parsnpAligner.ini")
+    try:
+        with open(ini) as ini_in:
+            ref = next(line.split("=", 1)[1].strip() for line in ini_in if line.startswith("file="))
+        lengths, cur = [], None
+        with open(ref) as ref_in:
+            for line in ref_in:
+                if line.startswith(">"):
+                    if cur is not None:
+                        lengths.append(cur)
+                    cur = 0
+                elif cur is not None:
+                    cur += len(line.strip())
+        if cur is not None:
+            lengths.append(cur)
+        return lengths
+    except (OSError, StopIteration):
+        return []
+
+
 def get_interval(aln: MultipleSeqAlignment) -> Tuple[int, IntervalType]:
     """
     Get the interval of the first sequence (reference) in a MultipleSeqAlignment object
@@ -70,17 +99,12 @@ def get_interval(aln: MultipleSeqAlignment) -> Tuple[int, IntervalType]:
     Returns:
         A tuple (A, B) where A is the contig idx of the sequence at seqidx, and B is the interval
     """
-    seqid_parser = re.compile(r'^cluster(\d+) s(\d+):p(\d+)/.*')
+    # The interval is taken in the coordinates of the concatenated reference (the start-end of the
+    # XMFA header), under one key. parsnp_core concatenates the reference's contigs and an LCB can run
+    # from one contig into the next; in per-contig coordinates the same bases were then filed under
+    # different contigs by different partitions, and dropped from the intersection.
     seq = aln[0]
-    aln_len = seq.annotations["end"] - seq.annotations["start"] 
-    cluster_idx, contig_idx, startpos = [int(x) for x in seqid_parser.match(seq.id).groups()]
-
-    if seq.annotations["strand"] == -1:
-        startpos, endpos = startpos - aln_len, startpos
-    else:
-        endpos = startpos + aln_len
-        
-    return (contig_idx, (startpos, endpos))
+    return (REF_KEY, (seq.annotations["start"], seq.annotations["end"]))
 
         
 
@@ -100,7 +124,8 @@ def cut_overlaps(ilist: List[IntervalType]) -> None:
 def trim(aln: MultipleSeqAlignment, 
          ref_cidx_to_intervals: Mapping[int, List[IntervalType]], 
          seqidx: int, 
-         cluster_start: int) -> List[MultipleSeqAlignment]:
+         cluster_start: int,
+         ref_contig_lens: List[int]=()) -> List[MultipleSeqAlignment]:
     """
     Slice the input alignment up such that the coordinates of the output alignments with resepct 
     to sequence seqidx are consistent with intervals of the corresponding contig in the 
@@ -125,20 +150,13 @@ def trim(aln: MultipleSeqAlignment,
     # Look for the record in the LCB that represents the reference genome
     for rec in aln:
         if int(rec.name) == seqidx:
-            aln_len = rec.annotations["end"] - rec.annotations["start"]
-            cluster_idx, contig_idx, super_startpos = [int(x) for x in seqid_parser.match(rec.id).groups()]
-
-            if rec.annotations["strand"] == -1:
-                super_startpos, super_endpos = super_startpos - aln_len, super_startpos
-            else:
-                super_endpos = super_startpos + aln_len
-                
+            # super_startpos and super_endpos represent the start and endpoint of this LCB in the
+            # concatenated reference (see get_interval). This LCB may be trimmed into multiple
+            # LCBs, each of which is represented by one of the trimmed_intervals
+            super_startpos, super_endpos = rec.annotations["start"], rec.annotations["end"]
             try:
-                # super_startpos and super_endpos represent the start and endpoint of this 
-                # LCB in the reference. This LCB may be trimmed into multiple LCBs, each of 
-                # which is represented by one of the trimmed_intervals
                 trimmed_intervals = interval_intersection(
-                    ref_cidx_to_intervals[contig_idx], 
+                    ref_cidx_to_intervals.get(REF_KEY, []), 
                     [(super_startpos, super_endpos)])
                 # assert(all(interval in ref_cidx_to_intervals[contig_idx] for interval in trimmed_intervals))
                 ref_rec = rec
@@ -205,6 +223,13 @@ def trim(aln: MultipleSeqAlignment,
                 new_rec.annotations["end"] -= right_bases_trim
                 startpos += left_bases_trim
                 
+            if rec is ref_rec and ref_contig_lens:
+                # Name the contig the trimmed block starts in, so that every partition labels the
+                # same block the same way (the block may have started in an earlier contig).
+                contig_idx, startpos = 1, new_rec.annotations["start"]
+                while contig_idx < len(ref_contig_lens) and startpos >= ref_contig_lens[contig_idx - 1]:
+                    startpos -= ref_contig_lens[contig_idx - 1]
+                    contig_idx += 1
             new_rec.id = f"cluster{cluster_start + interval_idx} s{contig_idx}:p{startpos}"
             if right_cols_to_skip > 0:
                 new_rec.seq = rec.seq[left_cols_to_skip:-right_cols_to_skip]
@@ -604,9 +629,11 @@ def trim_single_xmfa(
     copy_header(xmfa_file, trimmed_xmfa)
     
     cluster_start = 1
+    ref_contig_lens = reference_contig_lengths(xmfa_file)
     with open(trimmed_xmfa, 'a') as trimmed_out:
         for aln in orig_alns:
-            new_alns = trim(aln, intersected_interval_dict, seqidx=1, cluster_start=cluster_start)
+            new_alns = trim(aln, intersected_interval_dict, seqidx=1, cluster_start=cluster_start,
+                            ref_contig_lens=ref_contig_lens)
             cluster_start += len(new_alns)
             for new_aln in new_alns:
                 write_aln_to_fna(new_aln, trimmed_out)
