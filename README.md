@@ -73,7 +73,7 @@ Now we can build Parsnp
 cd ..
 ./autogen.sh
 ./configure
-make LDADD=-lMUSCLE-3.7 
+make
 make install
 ```
 
@@ -82,7 +82,7 @@ If you wish to be able to move your Parsnp installation around after building, b
 ./autogen.sh
 export ORIGIN=\$ORIGIN
 ./configure LDFLAGS='-Wl,-rpath,$$ORIGIN/../muscle/lib'
-make LDADD=-lMUSCLE-3.7 
+make
 make install
 ```
 

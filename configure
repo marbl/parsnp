@@ -3539,7 +3539,7 @@ if test "${with_libmuscle+set}" = set; then :
 fi
 
 
-if test "$with_libmuscle" == ""
+if test "$with_libmuscle" = ""
 then
 	with_libmuscle=`pwd`/muscle
 fi
@@ -4340,7 +4340,7 @@ fi
 
 
 
-if test $result == 0
+if test $result = 0
 then
 	as_fn_error $? "libMUSCLE  headers not found." "$LINENO" 5
 fi
