@@ -193,6 +193,10 @@ void Find_UM(CSG *csg, const char *s,ulong *SP, UM *Pair)
     state = NEXT(csg, INITIAL, *pendent);
 	while (state == NINDEF)
 	{
+		/* no character of s occurs in the indexed sequence (s is empty, or all N): without this
+		   check the scan ran past the end of the buffer */
+		if (*pendent == LAST_SYMBOL || *pendent == '\0')
+			return;
 		pendent++;
         state = NEXT(csg, INITIAL, *pendent);
 	}

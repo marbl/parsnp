@@ -126,6 +126,9 @@ public:
     static char shuffleChar(char b,bool enabled,bool &ft, int i,int diff);
     void formatPpmumInput( vector<long>, vector<long>,  char [] );
     void writeOutput(string psnp, vector<float>& coveragerow);
+    void markUnaligned(int g, long from, long to);
+    void markAligned(int g, long from, long to);
+    vector< vector<long> > alignedSpans; // intervals written to the XMFA: genome, from, to
     
     
     // }}}
