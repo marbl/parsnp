@@ -63,6 +63,7 @@
 #include <algorithm>
 #include <sstream>
 #include <iomanip>
+#include <limits>
 #include <map>
 #include <sstream>
 
@@ -501,6 +502,26 @@ void Aligner::filterRandomClustersSimple1( void )
 // input: prefix
 // output: XMFA file, alignment coverages per genome
 /////////////////////////////////////////
+// Positions [from, to) of genome g are in no LCB of the output: setUnalignableRegions reports the
+// positions whose mumlayout entry is 0. The last entry is a sentinel and stays set.
+void Aligner::markUnaligned(int g, long from, long to)
+{
+    long limit = long(this->mumlayout[g].size()) - 1;
+    for (long m = std::max(0L, from); m < to && m < limit; m++)
+        this->mumlayout[g][m] = 0;
+}
+
+// Positions [from, to) of genome g are in an LCB of the output. Until here only the MUMs are marked,
+// which left every aligned base between two MUMs of an LCB (each SNP, for a start) listed as unaligned.
+// They are applied by setUnalignableRegions, after every markUnaligned: a base dropped from one LCB
+// can be inside another.
+void Aligner::markAligned(int g, long from, long to)
+{
+    vector<long> span(3);
+    span[0] = g; span[1] = from; span[2] = to;
+    this->alignedSpans.push_back(span);
+}
+
 // {{{ void Aligner::writeOutput(string psnp, vector<float>& coveragerow)
 void Aligner::writeOutput(string psnp,vector<float>& coveragerow)
 {
@@ -597,8 +618,6 @@ void Aligner::writeOutput(string psnp,vector<float>& coveragerow)
     }
     xmfafile << "#IntervalCount " << total_clusters << endl;
     
-    string mumfile2 = "allmums.out";
-    ofstream mumfile(mumfile2.c_str());
     std::vector< vector<string> > tempalign2(allclusters.size(),std::vector<string>(nnum));//[allclusters.size()][nnum];
     int numt = this->cores;
     int z = 0;
@@ -919,40 +938,91 @@ void Aligner::writeOutput(string psnp,vector<float>& coveragerow)
     }
 
     int prev_end = 0;
+    int written_clusters = 0;
     for ( ssize z = 0; z < allclusters.size(); z++)
     {
         Cluster ct = allclusters.at(z);
+        if (ct.type == 1 && ct.mums.size() > 0 && doalign != 0 && tempalign2[z][0].size() <= (this->c * 1))
+        {
+            // An LCB too short to be written: its bases are in no LCB of the output.
+            for (ssize i = 0; i < nnum; i++)
+            {
+                if ( ct.mums.at(0).isforward.at(i) )
+                    this->markUnaligned(i, ct.start.at(i), ct.end.at(i));
+                else
+                    this->markUnaligned(i, ct.mums.back().start.at(i), ct.mums.front().end.at(i));
+            }
+        }
         if (ct.type == 1 && ct.mums.size() > 0 && doalign != 0 && tempalign2[z][0].size() > (this->c * 1))
         {
-            // Trim overlap w/ previous LCB, if any
-            int lcb_start = ct.start[0] + 1; // Inclusive
-            int lcb_end   = ct.end[0];       // Non-inclusive
-            int overlap = std::max(0, prev_end - lcb_start);
+            // Trim overlap w/ previous LCBs, if any: drop the leading alignment columns that hold
+            // reference bases an earlier LCB already covers.
+            int lcb_start = ct.start[0] + 1; // first reference base, 1-based
+            int lcb_end   = ct.end[0];       // last reference base, 1-based
+            int overlap = std::max(0, prev_end - lcb_start + 1);
             if (overlap > 0)
             {
-                int cols_to_trim = 0;
-                int pos = 0;
-                while (overlap)
+                const string refrow = tempalign2[z][0];
+                size_t cols_to_trim = 0;
+                for (int refbases = 0; cols_to_trim < refrow.size() && refbases < overlap; cols_to_trim++)
                 {
-                    if (tempalign2[z][0][pos] != '-')
-                        overlap--;
-                    cols_to_trim++;
+                    if (refrow[cols_to_trim] != '-')
+                        refbases++;
                 }
                 for (ssize i = 0; i < nnum; i++)
                 {
-                    for (overlap=0, pos = 0; pos < tempalign2[z][i].size(); pos++)
+                    string& row = tempalign2[z][i];
+                    size_t ncols = std::min(cols_to_trim, row.size());
+                    int bases = 0; // bases of genome i in the trimmed columns
+                    for (size_t pos = 0; pos < ncols; pos++)
                     {
-                        if (tempalign2[z][0][pos] != '-')
-                            overlap++;
+                        if (row[pos] != '-')
+                            bases++;
                     }
-                    ct.start[i] += overlap;
-                    tempalign2[z][i].erase(0, cols_to_trim);
+                    // The reference's trimmed bases are in an earlier LCB. Those of the other genomes
+                    // usually are not (they come from another locus), so they are no longer aligned
+                    // anywhere: mark them so that they are reported in parsnp.unalign.
+                    long first_trimmed;
+                    if ( ct.mums.at(0).isforward.at(i) )
+                    {
+                        first_trimmed = ct.start.at(i);
+                        ct.start.at(i) += bases;
+                    }
+                    else
+                    {
+                        // a reverse-strand row starts at the high end of its interval
+                        first_trimmed = ct.mums.front().end.at(i) - bases;
+                        ct.start.at(i) -= bases;
+                        ct.mums.front().end.at(i) -= bases;
+                    }
+                    if (i > 0)
+                        this->markUnaligned(i, first_trimmed, first_trimmed + bases);
+                    row.erase(0, ncols);
                 }
             }
-            prev_end = lcb_end;
+            prev_end = std::max(prev_end, lcb_end);
 
+            if (tempalign2[z][0].size() <= this->c * 1)
+            {
+                // too short to be written once trimmed: its bases are not aligned anywhere either
+                for (ssize i = 0; i < nnum; i++)
+                {
+                    if ( ct.mums.at(0).isforward.at(i) )
+                        this->markUnaligned(i, ct.start.at(i), ct.end.at(i));
+                    else
+                        this->markUnaligned(i, ct.mums.back().start.at(i), ct.mums.front().end.at(i));
+                }
+            }
             if (tempalign2[z][0].size() > this->c * 1)
             {
+                // the intervals written to the XMFA header below
+                for (ssize i = 0; i < nnum; i++)
+                {
+                    if ( ct.mums.at(0).isforward.at(i) )
+                        this->markAligned(i, ct.start.at(i), ct.end.at(i));
+                    else
+                        this->markAligned(i, ct.mums.back().start.at(i), ct.mums.front().end.at(i));
+                }
                 sprintf(b,"%d",(int)z+1);// C-style string formed without null
                 ofstream clcbfile;
                 if (recomb_filter)
@@ -1069,10 +1139,35 @@ void Aligner::writeOutput(string psnp,vector<float>& coveragerow)
                     }
                 }
                 xmfafile << "=" << endl;
+                written_clusters++;
             }
         }
         else
             continue;
+    }
+    if (doalign != 0 && written_clusters != total_clusters)
+    {
+        // The header was written before the alignment, with the number of LCBs found. Those whose
+        // alignment is too short (at most c columns, before or after trimming) were not written.
+        xmfafile.close();
+        string tmpname = xmfasfile + ".tmp";
+        {
+            ifstream in ( xmfasfile.c_str() );
+            ofstream out ( tmpname.c_str() );
+            string line;
+            bool done = false;
+            while ( getline( in, line ) )
+            {
+                if (!done && line.compare(0, 15, "#IntervalCount ") == 0)
+                {
+                    out << "#IntervalCount " << written_clusters << endl;
+                    done = true;
+                }
+                else
+                    out << line << "\n";
+            }
+        }
+        rename( tmpname.c_str(), xmfasfile.c_str() );
     }
     
     
@@ -1513,7 +1608,7 @@ void Aligner::setMums1(TRegion r1, vector<TMum>& mums, bool anchors = true, bool
         minsize = int(ceil(limit));
     }
 
-    IRegion* rs = new IRegion[this->n];
+    IRegion* rs = new IRegion[this->n](); // zeroed: the buffers are freed below even if never allocated
 
     //record current position
     ssize partpos = 0;
@@ -1537,6 +1632,8 @@ void Aligner::setMums1(TRegion r1, vector<TMum>& mums, bool anchors = true, bool
             }
         }
         
+        free(rs[0].sequence); // from the previous partition of the reference
+        free(rs[0].rc);
         rs[0].sequence = (char *)calloc( p+10, sizeof(char));
         rs[0].rc = (char *)calloc( p+10, sizeof(char));
         strcpy(rs[0].sequence,(char *)this->genomes.at(0).substr(r1.start.at(0) + partpos,p).append(1,(char)5).c_str());
@@ -1698,12 +1795,13 @@ void Aligner::setMums1(TRegion r1, vector<TMum>& mums, bool anchors = true, bool
         delete[] Master;
         delete [] MasterRC;
         delete[] Pair;
+        delete[] PairRC;
         for ( ssize i = 0; i < this->n-1; i++)
         {
-            delete SPF[i].MSP;
-            delete SPR[i].MSP;
-            delete SPF[i].forward;
-            delete SPR[i].forward;
+            delete[] SPF[i].MSP;
+            delete[] SPR[i].MSP;
+            delete[] SPF[i].forward;
+            delete[] SPR[i].forward;
         }
         delete [] tempMSP;
         delete [] SPF;
@@ -1841,6 +1939,12 @@ void Aligner::setMums1(TRegion r1, vector<TMum>& mums, bool anchors = true, bool
             }
         }
 
+        // every candidate MUM holds two malloc'd arrays of n entries that were never released
+        for (size_t i = 0; i < list_mums.size(); i++)
+        {
+            free(list_mums[i].forward);
+            free(list_mums[i].DSP);
+        }
         firstrun = false;
         time ( &end);
         dif = difftime(end,start);
@@ -1853,8 +1957,8 @@ void Aligner::setMums1(TRegion r1, vector<TMum>& mums, bool anchors = true, bool
     
     for ( ssize a = 0; a < n; a++)
     {
-        delete rs[a].sequence;
-        delete rs[a].rc;
+        free(rs[a].sequence); // allocated with calloc
+        free(rs[a].rc); // allocated with calloc
     }
     
     delete[] rs;
@@ -1896,7 +2000,7 @@ void Aligner::setMumi(TRegion r1, vector<TMum>& mums, bool anchors = true, bool 
         limit = Calculator(sOutput,sOutput.length(),r1.slength);
         minsize = int(ceil(limit));
     }
-    IRegion* rs = new IRegion[this->n];
+    IRegion* rs = new IRegion[this->n](); // zeroed: the buffers are freed below even if never allocated
     //record current position
     ssize partpos = 0;
     
@@ -1921,6 +2025,8 @@ void Aligner::setMumi(TRegion r1, vector<TMum>& mums, bool anchors = true, bool 
             }
         }
         
+        free(rs[0].sequence); // from the previous partition of the reference
+        free(rs[0].rc);
         rs[0].sequence = (char *)calloc( p+10, sizeof(char));
         rs[0].rc = (char *)calloc( p+10, sizeof(char));
         
@@ -2087,8 +2193,8 @@ void Aligner::setMumi(TRegion r1, vector<TMum>& mums, bool anchors = true, bool 
                 delete []  SPF[0].MSP;
                 delete [] SPR[0].forward;
                 delete []  SPR[0].MSP;
-                delete SPF;
-                delete SPR;
+                delete [] SPF;
+                delete [] SPR;
                 
             }
         }
@@ -2105,8 +2211,8 @@ void Aligner::setMumi(TRegion r1, vector<TMum>& mums, bool anchors = true, bool 
     
     for ( ssize a = 0; a < n; a++)
     {
-        delete rs[a].sequence;
-        delete rs[a].rc;
+        free(rs[a].sequence); // allocated with calloc
+        free(rs[a].rc); // allocated with calloc
     }
     
     delete[] rs;
@@ -2309,71 +2415,55 @@ bool Aligner::setInitialClusters( string anchorFileName )
 /////////////////////////////////////////
 bool Aligner::setUnalignableRegions( void )
 {
+    for (size_t a = 0; a < this->alignedSpans.size(); a++)
+    {
+        int g = int(this->alignedSpans[a][0]);
+        long limit = long(this->mumlayout[g].size()) - 1;
+        for (long m = std::max(0L, this->alignedSpans[a][1]); m < this->alignedSpans[a][2] && m < limit; m++)
+            this->mumlayout[g][m] = 1;
+    }
+
     string unalignfile = this->outdir+"/parsnp.unalign";
     ofstream unalnfile ( unalignfile.c_str());
 
-    bool stop = 0;
+    // One region per genome per round, until a whole round finds nothing. (Stopping as soon as the
+    // last genome ran out truncated the regions of every other genome.)
+    bool found = 1;
     
     vector<long> lastpos(this->mumlayout.size(),0);
-    while ( !stop )
+    while ( found )
     {
-        
+        found = 0;
         for ( ssize k = 0; k < this->n; k++)
         {
+            // next run of unaligned positions [startpos,endpos], both 0-based and inclusive
             long startpos = -1;
             long endpos = -1;
             
-            
-            for( long m = lastpos.at(k); m < this->mumlayout[k].size(); m++)
+            long m = lastpos.at(k);
+            for( ; m < long(this->mumlayout[k].size()); m++)
             {
                 if ( this->mumlayout[k][m] == 0 )
                 {
-                    
                     this->mumlayout[k][m] = 1;
                     if (startpos < 0)
-                    {
                         startpos = m;
-                        endpos = m;
-                    }
-                    else
-                        endpos +=1;
-                    
+                    endpos = m;
                 }
-                else
-                {
-                    if (startpos >= 0)
-                    {
-                        lastpos.at(k) = endpos+1;
-                        break;
-                    }
-                    else
-                        continue;
-                }
+                else if (startpos >= 0)
+                    break;
             }
-            if (startpos != endpos)
-            {                
-                unalnfile << ">" << k+1  << ":" << startpos << "-" << endpos << " + " << this->fasta.at(k).substr(0,this->fasta.at(k).size()) << endl;
-                string  s1 =  this->genomes[k].substr(startpos, endpos-startpos);
+            lastpos.at(k) = m;
+            if (startpos < 0)
+                continue;
 
-                long pos = 0;
-                while ( pos+80 < s1.size() )
-                {
-                    
-                    unalnfile << s1.substr(pos,80) << endl;
-                    pos = pos + 80;
-                }
-                if ( pos + 1 < s1.size() )
-                    unalnfile << s1.substr(pos,s1.size()) << endl;
-                if (s1.size() == 0)
-		{
-		  unalnfile << "-" << endl;
-		}
-                unalnfile << "=" << endl;
-                
-            }
-            else if (startpos == -1 && k == this->n-1)
-                stop = 1;
-            
+            found = 1;
+            unalnfile << ">" << k+1  << ":" << startpos << "-" << endpos << " + " << this->fasta.at(k) << endl;
+            // endpos is inclusive: the region is endpos-startpos+1 long, single-base regions included
+            string  s1 =  this->genomes[k].substr(startpos, endpos-startpos+1);
+            for ( size_t pos = 0; pos < s1.size(); pos += 80 )
+                unalnfile << s1.substr(pos,80) << endl;
+            unalnfile << "=" << endl;
         }
     }
     
@@ -2880,6 +2970,15 @@ int main ( int argc, char* argv[] )
     doUnalign = iniFile.GetValueB( "LCB","unaligned");
     cout << doUnalign << endl;
     cores = iniFile.GetValueI( "LCB","cores");
+    // libMUSCLE's per-thread storage has 64 slots (MAX_THREAD_COUNT in threadstorage.h);
+    // more OpenMP threads index past the end of those arrays.
+    if (cores > 64)
+    {
+        cerr << "WARNING: cores=" << cores << " exceeds the 64 threads supported by libMUSCLE, using 64" << endl;
+        cores = 64;
+    }
+    if (cores < 1)
+        cores = 1;
     gridRun = iniFile.GetValueB( "LCB","gridRun");
     recomb_filter = iniFile.GetValueB( "LCB","recombfilter");
     anchors = iniFile.GetValue( "MUM", "anchors");
@@ -2975,9 +3074,19 @@ int main ( int argc, char* argv[] )
         
         file.seekg(0,ios_base::end);
         file.seekg(0, ios_base::beg);
-        file.getline( header, 2500 );
+        // std::getline, not istream::getline into a fixed buffer: a header line longer than the
+        // buffer set failbit, and every read after it failed (the genome came out empty or cut short).
+        string header_line;
+        getline( file, header_line );
+        // Blank lines before the first header are not the header: taking one as such left the genome
+        // with an empty name and made its real header line start a second contig.
+        while ( file && header_line.find_first_not_of(" \t\r") == string::npos )
+            getline( file, header_line );
+        // a file with Windows line endings
+        if ( !header_line.empty() && header_line[header_line.size()-1] == '\r' )
+            header_line.erase(header_line.size()-1);
         header_to_index[fname] = i;
-        headers.push_back(header);
+        headers.push_back(header_line);
         fasta.push_back( fname);//header );
         unsigned int seqcount = 1;
         acount = 0;
@@ -3104,8 +3213,8 @@ int main ( int argc, char* argv[] )
                     genome.append("N");
                     break;
                 case '>':
-                    char tmpbuf[2520];
-                    file.getline( tmpbuf, 2500 );
+                    // skip the rest of the header line, however long it is (see header_line above)
+                    file.ignore( numeric_limits<streamsize>::max(), '\n' );
                     sstm2.str("");
                     sstm2.clear();
                     // if (ncount+ccount+tcount+acount+gcount < 1000)

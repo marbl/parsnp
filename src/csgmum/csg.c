@@ -145,9 +145,14 @@ void free_CSG(CSG *csg)
 	CSG_Node *actual;
 	CSG_Node *base = csg->node;
 
-	for (i = 0; i < csg->last_state; i++) {
+	/* nodes 0..last_state are in use */
+	for (i = 0; i <= csg->last_state; i++) {
 	  actual = base + i;
 	  nout = OUT(actual);
+	  /* find_leaves() links the last leaf to a sentinel node that it mallocs outside the node array */
+	  if (IS_LEAF(actual) && nout == 0 && actual->arc != NULL
+	      && ((CSG_Node *)actual->arc < base || (CSG_Node *)actual->arc > base + csg->last_state))
+		free(actual->arc);
 
 		if (0 && nout==1) {
 		  if (((CSG_Node *)actual->arc <= base) 
@@ -166,7 +171,8 @@ void free_CSG(CSG *csg)
 				}
 				
 			}
-		    if(nout>2)
+		    /* INS_EDGE allocates the edge array when a node gets its second edge */
+		    if(nout>1)
 		      {
 			if (csg->node[i].arc != NULL)
 				free(csg->node[i].arc);

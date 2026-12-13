@@ -44,6 +44,9 @@ ALIGNER_TO_IDX = {
 VERBOSE = 0
 VERSION = __version__
 PHI_WINDOWSIZE = 1000
+# libMUSCLE keeps per-thread state in fixed arrays of 64 slots (muscle/libMUSCLE/threadstorage.h);
+# running parsnp_core with more OpenMP threads overflows them (aborts or corrupts memory).
+MAX_CORE_THREADS = 64
 TOTSEQS=0
 PARSNP_DIR = sys.path[0]
 
@@ -112,6 +115,19 @@ else:
 
 
 ######################################## Utility Functions #########################################
+def fasta_records(path):
+    """The records of a FASTA file. Blank lines before the first header are skipped, as parsnp_core
+    does: recent Biopython (seen with 1.88) refuses a file that starts with one."""
+    with open(path) as handle:
+        start = handle.tell()
+        line = handle.readline()
+        while line and not line.strip():
+            start = handle.tell()
+            line = handle.readline()
+        handle.seek(start)
+        yield from SeqIO.parse(handle, "fasta")
+
+
 def get_os():
     p = subprocess.Popen(
             "echo `uname`",
@@ -166,7 +182,7 @@ def xmfa_to_maf(xmfa_path, maf_path, all_input_paths):
         fname = Path(f).name
         if fname.endswith(".ref"):
             fname = fname[:-4]
-        fname_to_info[fname] = [SeqInfo(rec.id.split(" ")[0], len(rec.seq)) for rec in SeqIO.parse(f, "fasta")]
+        fname_to_info[fname] = [SeqInfo(rec.id.split(" ")[0], len(rec.seq)) for rec in fasta_records(f)]
 
     seqid_pattern = re.compile(r'^cluster(\d+) s(\d+):p(\d+)')
     with open(maf_path, 'w') as maf_out:
@@ -820,7 +836,7 @@ def process_input_files(cmd_args, input_files):
         bad_files = set()
         for f in input_files + ([ref] if ref and ref != "!" else []):
             try:
-                records = list(SeqIO.parse(f, "fasta"))
+                records = list(fasta_records(f))
             except:
                 logger.error("{} is an invalid sequence file!".format(f))
                 bad_files.add(f)
@@ -971,7 +987,7 @@ def parse_input_files(input_files, curated, validate_input):
         # If biopython cannot parse the input as a fasta, kick it out of the list and move on:
         if validate_input:
             try:
-                record = list(SeqIO.parse(input_file, "fasta"))
+                record = list(fasta_records(input_file))
                 if len(record) == 0:
                     input_files.remove(input_file)
                     logger.error(f"{input_file} is an empty file!")
@@ -1051,7 +1067,7 @@ def write_inifile_1(args, ref, aligner, recomb_filter, output_dir, fastmum, refl
     inifiled = inifiled.replace("$MUMS", str(args.mum_length))
     inifiled = inifiled.replace("$MINCLUSTER", str(args.min_cluster_size))
     inifiled = inifiled.replace("$CLUSTERD", str(args.max_cluster_d))
-    inifiled = inifiled.replace("$THREADS", str(threads))
+    inifiled = inifiled.replace("$THREADS", str(min(int(threads), MAX_CORE_THREADS)))
     inifiled = inifiled.replace("$ALIGNER", str(aligner))
     inifiled = inifiled.replace("$DIAGDIFF", str(args.max_diagonal_difference))
     inifiled = inifiled.replace("$RECOMBFILT", "%d" % (recomb_filter))
@@ -1098,6 +1114,7 @@ def write_inifile_2(inifiled, outputDir, unaligned, args, auto_ref, query, final
     inifiled = comp.sub(fr"\1\noutdir={outputDir}\n\3", inifiled)
 
     # Replace threads
+    threads = min(int(threads), MAX_CORE_THREADS)
     comp = re.compile(r"(.*)\ncores=(.*)\n(.*)")
     inifiled = comp.sub(fr"\1\ncores={threads}\n\3", inifiled)
 
@@ -1300,6 +1317,9 @@ SETTINGS:
     except AttributeError:
         if multiprocessing.cpu_count() < threads:
             logger.warning("You have asked to use more threads than you have available on your machine. This may lead to serious performance degredation with RAxML.")
+
+    if threads > MAX_CORE_THREADS:
+        logger.warning(f"The core aligner supports at most {MAX_CORE_THREADS} threads per run; it will use at most {MAX_CORE_THREADS} (other steps still use {threads}).")
 
     logger.info("<<Parsnp started>>")
 
@@ -1898,9 +1918,6 @@ SETTINGS:
 
     # if os.path.exists("%sblocks"%(outputDir+os.sep)):
         # os.rmdir("%sblocks"%(outputDir+os.sep))
-    if os.path.exists("allmums.out"):
-        os.remove("allmums.out")
-
     if not VERBOSE and os.path.exists("parsnpAligner.ini"):
         os.remove("parsnpAligner.ini")
 
