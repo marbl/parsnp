@@ -10,6 +10,7 @@ from collections import defaultdict, namedtuple, Counter
 import shutil
 import multiprocessing
 import shlex
+import bisect
 from tempfile import TemporaryDirectory
 import re
 import logging
@@ -156,6 +157,20 @@ def handler(signum, frame):
 
 signal.signal(signal.SIGINT, handler)
 
+def fix_vcf_filter_separator(vcf_line):
+    """
+    harvesttools <= 1.3 joins multiple FILTER labels with ':'; the VCF spec requires ';'.
+    Returns the line with only its FILTER column (7th) rewritten; header lines are returned unchanged.
+    """
+    if vcf_line.startswith("#"):
+        return vcf_line
+    fields = vcf_line.split("\t", 7)
+    if len(fields) > 6:
+        fields[6] = fields[6].replace(":", ";")
+        vcf_line = "\t".join(fields)
+    return vcf_line
+
+
 def xmfa_to_maf(xmfa_path, maf_path, all_input_paths):
     sample_delim = '#'
     SeqInfo = namedtuple("SeqInfo", "cid seq_length")
@@ -178,34 +193,84 @@ def xmfa_to_maf(xmfa_path, maf_path, all_input_paths):
             idx_to_fname[parsed_info[0]] = fname
 
     fname_to_info = defaultdict(list)
+    ref_named = {}  # path -> sequence content, for every input that carries the reference's file name
     for f in all_input_paths:
         fname = Path(f).name
         if fname.endswith(".ref"):
             fname = fname[:-4]
-        fname_to_info[fname] = [SeqInfo(rec.id.split(" ")[0], len(rec.seq)) for rec in fasta_records(f)]
+        records = list(fasta_records(f))
+        fname_to_info[fname] = [SeqInfo(rec.id.split(" ")[0], len(rec.seq)) for rec in records]
+        if fname == ref_fname:
+            ref_named[str(f)] = sorted(str(rec.seq).upper() for rec in records)
+
+    # The reference is written to the MAF once, so a genome with the reference's file name is skipped
+    # below. That is what we want for a copy of the reference in the genome directory, but a different
+    # genome that only shares the name would silently go missing: say so.
+    ref_paths = [f for f in ref_named if f.endswith(".ref")]
+    if ref_paths and sum(1 for name in idx_to_fname.values() if name == ref_fname) > 1:
+        for f, seqs in ref_named.items():
+            if f not in ref_paths and seqs != ref_named[ref_paths[0]]:
+                logger.warning(
+                    f"{f} has the same file name as the reference but a different sequence. It is in "
+                    "parsnp.xmfa but is left out of parsnp.maf, where its name would clash with the "
+                    "reference. Rename the file to include it.")
 
     seqid_pattern = re.compile(r'^cluster(\d+) s(\d+):p(\d+)')
     with open(maf_path, 'w') as maf_out:
         maf_out.write("##maf version=1 program=parsnp\n")
         for aln in AlignIO.parse(xmfa_path, "mauve"):
+            rows = []  # (file name, contig index, offset in contig, strand, aligned sequence)
             for rec_idx, rec in enumerate(aln):
-                aln_len = rec.annotations["end"] - rec.annotations["start"]
                 cluster_idx, contig_idx, startpos = [int(x) for x in seqid_pattern.match(rec.id).groups()]
                 fname = idx_to_fname[rec.name]
-                if rec_idx == 0:
-                    maf_out.write(f"a cluster={cluster_idx}\n")
-                elif fname == ref_fname:
+                if rec_idx > 0 and fname == ref_fname:
                     continue
-                rec_info = fname_to_info[fname][contig_idx-1]
-                if rec.annotations["strand"] == -1:
-                    startpos = rec_info.seq_length - startpos
-                maf_out.write(f"s\t{'.'.join(fname.split('.')[:-1])}{sample_delim}{rec_info.cid}")
-                maf_out.write(f"\t{startpos}")
-                maf_out.write(f"\t{aln_len}")
-                maf_out.write(f"\t{'+' if rec.annotations['strand'] == 1 else '-'}")
-                maf_out.write(f"\t{rec_info.seq_length}")
-                maf_out.write(f"\t{rec.seq}\n")
-            maf_out.write("\n")
+                rows.append((fname, contig_idx, startpos, rec.annotations["strand"], str(rec.seq)))
+
+            # parsnp_core concatenates the contigs of the reference, so one LCB can run from one contig
+            # into the next. A MAF row describes part of a single sequence: cut the block at the columns
+            # where the reference row (always the first, always forward) enters another contig.
+            ref_name, ref_contig, ref_pos, _, ref_seq = rows[0]
+            ref_contigs = fname_to_info[ref_name]
+            pieces = [[0, len(ref_seq), ref_contig, ref_pos]]  # [first column, end column, contig, offset]
+            for col, base in enumerate(ref_seq):
+                if base == '-':
+                    continue
+                while ref_pos >= ref_contigs[ref_contig-1].seq_length and ref_contig < len(ref_contigs):
+                    ref_contig += 1
+                    ref_pos = 0
+                    if col > pieces[-1][0]:
+                        pieces[-1][1] = col
+                        pieces.append([col, len(ref_seq), ref_contig, ref_pos])
+                    else:
+                        pieces[-1][2:] = [ref_contig, ref_pos]
+                ref_pos += 1
+
+            for first_col, end_col, piece_contig, piece_pos in pieces:
+                maf_out.write(f"a cluster={cluster_idx}\n")
+                for row_idx, (fname, contig_idx, startpos, strand, seq) in enumerate(rows):
+                    piece_seq = seq[first_col:end_col]
+                    piece_len = len(piece_seq) - piece_seq.count('-')
+                    if piece_len == 0:
+                        continue  # this genome has only gaps in this part of the block
+                    if row_idx == 0:
+                        contig_idx, startpos = piece_contig, piece_pos
+                        rec_info = fname_to_info[fname][contig_idx-1]
+                    else:
+                        rec_info = fname_to_info[fname][contig_idx-1]
+                        bases_before = first_col - seq.count('-', 0, first_col)
+                        if strand == -1:
+                            # s<contig>:p<offset> of a reverse row is where it ends on the forward strand
+                            startpos = rec_info.seq_length - startpos + bases_before
+                        else:
+                            startpos += bases_before
+                    maf_out.write(f"s\t{'.'.join(fname.split('.')[:-1])}{sample_delim}{rec_info.cid}")
+                    maf_out.write(f"\t{startpos}")
+                    maf_out.write(f"\t{piece_len}")
+                    maf_out.write(f"\t{'+' if strand == 1 else '-'}")
+                    maf_out.write(f"\t{rec_info.seq_length}")
+                    maf_out.write(f"\t{piece_seq}\n")
+                maf_out.write("\n")
     return
 
 #TODO Merge run fns
@@ -215,6 +280,25 @@ def run_phipack(query,seqlen,workingdir):
     command = "Profile -o -v -n %d -w 100 -m 100 -f %s > %s.out"%(seqlen,query,query)
     run_command(command, 1)
     os.chdir(currdir)
+
+def rec_intervals(start, end, ref_contig_lens):
+    """Split the interval [start, end] of the concatenated reference (1-based, inclusive) at contig
+    boundaries. Returns one (start in the concatenation, 1-based contig index, start in the contig,
+    end in the contig) per contig touched; what lies past the end of the reference is dropped."""
+    ref_contig_ends = list(numpy.cumsum(ref_contig_lens))
+    rows = []
+    cstart = max(1, start)
+    while cstart <= end:
+        cidx = min(bisect.bisect_left(ref_contig_ends, cstart), len(ref_contig_ends) - 1)
+        lstart = cstart - (ref_contig_ends[cidx - 1] if cidx > 0 else 0)
+        lend = min(ref_contig_lens[cidx], lstart + (end - cstart))
+        if lstart > lend:
+            break  # the interval starts past the end of the reference
+        rows.append((cstart, cidx + 1, lstart, lend))
+        if cidx + 1 == len(ref_contig_lens):
+            break  # the rest lies past the end of the reference
+        cstart += lend - lstart + 1
+    return rows
 
 def run_fasttree(query,workingdir,recombination_sites):
     currdir = os.getcwd()
@@ -1676,6 +1760,10 @@ SETTINGS:
                     lf.close()
 
 
+        # Contigs of the reference in the order parsnp_core/harvesttools see them (the .ref file is
+        # sorted by length, so this is NOT the order of the user's file).
+        with open(ref, 'r') as ff:
+            ref_contig_lens = [len(seq) for hdr, seq in readfa(ff)]
         recombination_sites = {}
         bedfile = ""
         bedfile_dict = {}
@@ -1737,15 +1825,11 @@ SETTINGS:
                             else:
                                 srpos = block_spos
                             eval = abs(eval)
-                            if not multifasta:
-                                bedfile_dict[srpos] = "1\t%s\t%s\tREC\t%.3f\t+\n"%(srpos,pos+50+block_spos,eval)
-                            else:
-                                chrnum = 1
-                                chr_spos = list(ref_seqs.keys())
-                                for cs in ref_seqs:
-                                    if block_spos < len(chr_spos):
-                                        chrnum = ref_seqs[cs]
-                                bedfile_dict[srpos] = "%d\t%s\t%s\tREC\t%.3f\t+\n"%(chrnum,srpos,pos+50+block_spos,eval)
+                            # harvesttools reads column 1 as the 1-based index of the reference
+                            # contig and columns 2-3 as positions within that contig.
+                            # An interval that runs into the next contig gets one row per contig.
+                            for cstart, chrnum, lstart, lend in rec_intervals(srpos, pos+50+block_spos, ref_contig_lens):
+                                bedfile_dict[cstart] = "%d\t%s\t%s\tREC\t%.3f\t+\n"%(chrnum,lstart,lend,eval)
 
                     qfile = tasks[i["jobID"]]["query"]
 
@@ -1823,7 +1907,8 @@ SETTINGS:
             vcf_contents = vcf_orig.read()
         with open(f"{outputDir}/parsnp.vcf", 'w') as vcf_fixed:
             vcf_fixed.write("##fileformat=VCFv4.2\n")
-            vcf_fixed.write(vcf_contents)
+            for vcf_line in vcf_contents.splitlines(keepends=True):
+                vcf_fixed.write(fix_vcf_filter_separator(vcf_line))
 
     if not args.skip_phylogeny:
         logger.info("Reconstructing core genome phylogeny...")
@@ -1872,12 +1957,25 @@ SETTINGS:
                 logger.error("Cannot process {} output, skipping midpoint reroot..\n".format("fasttree" if args.use_fasttree else "RaxML"))
 
 
-        if len(use_gingr) > 0:
-            logger.info("Creating Gingr input file..")
-            if recomb_filter or 1:
-                #if newick available, add
-                #new flag to update branch lengths
-                run_command("harvesttools --midpoint-reroot -u -q -i "+outputDir+os.sep+"parsnp.ggr -o "+outputDir+os.sep+"parsnp.ggr -n %s"%(outputDir+os.sep+"parsnp.tree "))
+        # Store the tree in parsnp.ggr so Gingr can show it. (This step used to be gated on 'use_gingr',
+        # which is never set, so the .ggr never contained a tree.) The stored tree has the topology of
+        # parsnp.tree, is midpoint-rooted by harvesttools, and has its branch lengths rescaled from
+        # substitutions per SNP column to substitutions per reference base (-u 1).
+        if os.path.exists(os.path.join(outputDir, "parsnp.tree")) and os.path.getsize(os.path.join(outputDir, "parsnp.tree")) > 0:
+            logger.debug("Adding tree to Gingr input file..")
+            # Written to a separate file and moved into place on success: this step is a convenience
+            # for Gingr, and a harvesttools failure here (it crashes on a tree whose branch lengths are
+            # all zero, and on very large trees) must neither fail the run nor damage parsnp.ggr.
+            ggr = os.path.join(outputDir, "parsnp.ggr")
+            ggr_with_tree = ggr + ".tree.tmp"
+            rc = run_command("harvesttools --midpoint-reroot -u 1 -q -i "+shlex.quote(ggr)+" -o "+shlex.quote(ggr_with_tree)+" -n "+shlex.quote(os.path.join(outputDir, "parsnp.tree")), ignorerc=1)
+            if rc == 0 and os.path.exists(ggr_with_tree) and os.path.getsize(ggr_with_tree) > 0:
+                shutil.move(ggr_with_tree, ggr)
+            else:
+                logger.warning("harvesttools could not add the tree to parsnp.ggr, so Gingr will not show a tree. "
+                               "parsnp.tree and the other outputs are unaffected.")
+                if os.path.exists(ggr_with_tree):
+                    os.remove(ggr_with_tree)
 
 
     t2 = time.time()
