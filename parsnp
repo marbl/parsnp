@@ -1152,6 +1152,33 @@ def make_genome_and_reference_output_strings(ref, genbank_files):
     return sortem, ref_string, genome_string, ref
 
 
+def write_reference_copy(src, dst, sort_by_length=True):
+    """
+    Write the reference parsnp_core and harvesttools work on: the contigs of `src` in upper case, the
+    longest first unless sort_by_length is False. Returns the contig lengths in the order written.
+
+    Upper case: harvesttools compares the reference file with the alignment case-sensitively, so a
+    soft-masked (lower-case) reference base was reported as a variant of the reference itself.
+    """
+    with open(src, 'r') as ff:
+        records = list(readfa(ff))
+    seen = set()
+    for hdr, _ in records:
+        if hdr in seen:
+            logger.critical(
+                f"The reference {src} has more than one sequence named '{hdr}'. Sequence names (the "
+                "header up to the first space) must be unique; rename the duplicates.")
+            sys.exit(1)
+        seen.add(hdr)
+    if sort_by_length:
+        records.sort(key=lambda kv: -len(kv[1]))   # stable: equal lengths keep the file's order
+    with open(dst, 'w') as ffo:
+        for hdr, seq in records:
+            ffo.write(f">{hdr}\n")
+            ffo.write(f"{seq.upper()}\n")
+    return [len(seq) for _, seq in records]
+
+
 def readfa(fp):
     """
     Fasta parser taken from readfq
@@ -1661,14 +1688,23 @@ SETTINGS:
 
     #sort reference by largest replicon to smallest
     if sortem and os.path.exists(ref) and not autopick_ref:
-        with open(ref, 'r') as ff:
-            seq_dict = {hdr: seq for hdr, seq in readfa(ff)}
-        seqs_sorted_by_len = sorted(seq_dict.items(), key=lambda kv: -len(kv[1]))
         new_ref = os.path.join(outputDir, os.path.basename(ref)+".ref")
-        with open(new_ref, 'w') as ffo:
-            for hdr, seq in seqs_sorted_by_len:
-                ffo.write(f">{hdr}\n")
-                ffo.write(f"{seq}\n")
+        if len(genbank_ref) != 0:
+            # -r together with -g: harvesttools takes the reference from the GenBank file(s), so the
+            # alignment has to be on the same contigs in the same order. Sorting them by length here
+            # put every position of a multi-contig reference on the wrong contig.
+            ref_lens = write_reference_copy(ref, new_ref, sort_by_length=False)
+            with open(genbank_ref, 'r') as ff:
+                genbank_lens = [len(seq) for hdr, seq in readfa(ff)]
+            if ref_lens != genbank_lens:
+                logger.critical(
+                    f"The reference FASTA (-r, {len(ref_lens)} sequence(s)) and the GenBank file(s) (-g, "
+                    f"{len(genbank_lens)} record(s)) do not hold the same sequences in the same order, so "
+                    "annotations and variant positions would be wrong. Give -g alone to use the GenBank "
+                    "sequence as the reference, or -r alone.")
+                sys.exit(1)
+        else:
+            write_reference_copy(ref, new_ref)
         ref = new_ref
     elif not autopick_ref:
         ref = genbank_ref
@@ -1790,12 +1826,12 @@ SETTINGS:
                     fraglen = min(
                         3000, 
                         max(500, reflen // 100))
-                    if randomly_selected_ref:
-                        logger.warning("You have not selected a reference and are using ANI filter. All-to-all FastANI will be performed in order to obtain the best reference. As this is O(N^2), it is advised to select a reference genome if you have many query sequences.")
+                    # Always against the reference that is aligned to. With -r ! this used to be an
+                    # all-vs-all run (N^2 comparisons) whose "best" genome was then used for the filter
+                    # but not as the reference, so genomes were kept by their ANI to a different genome.
                     command = " ".join([
                             "fastANI",
-                            ("--rl" if randomly_selected_ref else "-r"), 
-                            shlex.quote(all_genomes_fname if randomly_selected_ref else ref),
+                            "-r", shlex.quote(ref),
                             "--ql", shlex.quote(all_genomes_fname),
                             "--fragLen", str(fraglen),
                             "-t", str(threads),
@@ -1809,6 +1845,12 @@ SETTINGS:
                             if float(line[2]) >= min_ani_cutoff and (int(line[3]) / int(line[4])) * 100 >= args.min_ref_cov:
                                 genome_to_genomes[line[1]].append(line[0])
 
+                        if not genome_to_genomes:
+                            logger.critical(
+                                f"No genome passed the ANI filter (--min-ani {min_ani_cutoff}, --min-ref-cov "
+                                f"{args.min_ref_cov}) against the reference. See {outputDir}/fastANI.tsv; "
+                                "lower the cutoffs or choose another reference.")
+                            sys.exit(1)
                         ani_ref = max(genome_to_genomes, key=(lambda key: len(genome_to_genomes[key])))
                         if autopick_ref:
                             auto_ref = ani_ref
@@ -1832,17 +1874,9 @@ SETTINGS:
     # More stuff to autopick the reference if needed:
     orig_auto_ref = auto_ref
     if os.path.exists(auto_ref) and autopick_ref:
-        seq_dict = {}
-        seq_len = {}
-        with open(auto_ref, 'r') as ff:
-            seq_dict = {hdr: seq for hdr, seq in readfa(ff)}
-
-        seqs_sorted_by_len = sorted(seq_dict.items(), key=lambda kv: -len(kv[1]))
+        picked_ref = auto_ref
         auto_ref = os.path.join(outputDir, os.path.basename(auto_ref)+".ref")
-        with open(auto_ref, 'w') as ffo:
-            for hdr, seq in seqs_sorted_by_len:
-                ffo.write(f">{hdr}\n")
-                ffo.write(f"{seq}\n")
+        write_reference_copy(picked_ref, auto_ref)
         ref = auto_ref
 
     finalfiles = sorted(finalfiles)
@@ -2250,9 +2284,6 @@ SETTINGS:
                 "dendropy could not be imported, so parsnp.tree is left as written by the tree builder and is "
                 "NOT midpoint-rooted. Install dendropy (e.g. `conda install -c conda-forge dendropy`) to get "
                 "a rooted tree.")
-        if os.path.exists("outtree"):
-             os.remove("outtree")
-
         if reroot_tree and len(finalfiles) > 1:
             try:
                 mtree = open("%sparsnp.tree"%(outputDir+os.sep), 'r')
@@ -2333,9 +2364,6 @@ SETTINGS:
 
     # if os.path.exists("%sblocks"%(outputDir+os.sep)):
         # os.rmdir("%sblocks"%(outputDir+os.sep))
-    if not VERBOSE and os.path.exists("parsnpAligner.ini"):
-        os.remove("parsnpAligner.ini")
-
     prefix = os.path.join(outputDir, os.path.splitext(os.path.basename(ref))[0])
     if not VERBOSE and os.path.exists("%s.coords"%(prefix)):
         os.remove("%s.coords"%(prefix))

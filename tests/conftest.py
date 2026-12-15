@@ -54,11 +54,11 @@ def parsnp_dir(tmp_path_factory):
 @pytest.fixture
 def run_parsnp(parsnp_dir, tmp_path):
     """Run the parsnp script of this checkout; returns (CompletedProcess, output_dir)."""
-    def _run(*args, outdir=None, check=True):
+    def _run(*args, outdir=None, check=True, cwd=None):
         out = Path(outdir) if outdir else tmp_path / "out"
         cmd = [sys.executable, str(PARSNP), "-o", str(out), "--fo", *map(str, args)]
         env = dict(os.environ, PARSNPDIR=str(parsnp_dir))
-        proc = subprocess.run(cmd, env=env, capture_output=True, text=True, timeout=900)
+        proc = subprocess.run(cmd, env=env, capture_output=True, text=True, timeout=900, cwd=cwd)
         if check and proc.returncode != 0:
             raise AssertionError(
                 f"parsnp exited {proc.returncode}\nCMD: {' '.join(cmd)}\n"
