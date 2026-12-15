@@ -82,6 +82,8 @@ extern "C"
 
 typedef unsigned char  uchar;
 
+// sensitive mode: largest gap, in multiples of its length, across which a match is joined to a cluster
+static const float SHORT_MATCH_GAP_FACTOR = 10.0;
 
 // {{{ Aligner::Aligner()
 Aligner::Aligner()
@@ -101,6 +103,7 @@ Aligner::Aligner( vector<string>& genomes , vector<int>& genome_sizes, vector<st
     // {{{ variables
     this->doUnalign = doUnalign;
     this->uniquePerStrand = false;
+    this->sensitive = false;
     this->diag_diff = diag_diff;
     this->calc_mumi = calc_mumi;
     this->hdr2idx = header_to_index;
@@ -1291,97 +1294,66 @@ void Aligner::writeOutput(string psnp,vector<float>& coveragerow)
 /////////////////////////////////////////
 TRegion  Aligner::determineRegion( Cluster c1,  bool LEFT )
 {
-
     int mumfound = 0;
     long currpos  = 0;
     vector<long> start;
     vector<long> end;
-    vector<string> bps;
     
-    // calculate leftmost positions
-    if ( LEFT )
+    // LEFT is relative to the reference. In a genome that matches on the reverse strand, the
+    // sequence that corresponds to the reference's left flank lies to the right of the match
+    // (and the other way round). In sensitive mode the side is chosen per genome; otherwise the
+    // same side is taken in every genome, as before.
+    vector<int> strand;
+    for( ssize i = 0; i < this->n; i++)
     {
-        for( ssize i = 0; i < this->n; i++)
+        bool reversed = false;
+        if ( this->sensitive && !c1.mums.empty() && (ssize)c1.mums.at(0).isforward.size() > i )
+            reversed = !c1.mums.at(0).isforward.at(i);
+        strand.push_back(!reversed);
+        bool left_side = (LEFT != reversed);
+        
+        mumfound = 0;
+        if ( left_side )
         {
-            
-            if (1)
+            // up to the nearest MUM on the left, or the beginning of the genome
+            currpos = c1.start[i];
+            while ( ! mumfound )
             {
-                mumfound = 0;
-                currpos = c1.start[i];
-                while ( ! mumfound )
+                currpos -= 1;
+                if ( currpos < 0 )
                 {
-                    currpos -= 1;
-                    // no mums found, at beginning of genome
-                    if ( currpos < 0 )
-                    {
-                        mumfound = 1;
-                        currpos = 0;
-                    }
-                    else
-                        mumfound = this->mumlayout[i][currpos];
+                    mumfound = 1;
+                    currpos = 0;
                 }
-                start.push_back(currpos+1);
-                end.push_back(c1.start[i]-1);
+                else
+                    mumfound = this->mumlayout[i][currpos];
             }
-            else
-            {
-                start.push_back(c1.start[i]+1);
-                end.push_back(c1.start[i]-1);
-            }
+            start.push_back(currpos+1);
+            end.push_back(c1.start[i]-1);
         }
-        
-        TRegion r(start, end );
-        start.clear();
-        end.clear();
-        
-        return r;
-        
-    }
-    else
-    {
-        // calculate rightmost positions
-        for( ssize i = 0; i < this->n; i++)
+        else
         {
-            if ( 1)
+            // up to the nearest MUM on the right, or the end of the genome
+            currpos = c1.end[i];
+            while ( ! mumfound )
             {
-                mumfound = 0;
-                currpos = c1.end[i];
-                while ( ! mumfound )
+                currpos += 1;
+                if ( currpos >= long(genomes.at(i).size()) )
                 {
-                    currpos += 1;
-                    // no mums found, at end of genome
-                    if ( currpos >= long(genomes.at(i).size()) )
-                    {
-                        mumfound = 1;
-                    }
-                    else
-                        mumfound = this->mumlayout[i][currpos];
+                    mumfound = 1;
                 }
-                start.push_back(c1.end[i]+1);
-                end.push_back(currpos-1);
+                else
+                    mumfound = this->mumlayout[i][currpos];
             }
-            else
-            {
-                start.push_back(c1.end[i]+1);
-                end.push_back(genomes.at(i).size()-1);
-            }
-            if ( currpos > c1.end[i]+1 )
-            {
-                //pass
-            }
+            start.push_back(c1.end[i]+1);
+            end.push_back(currpos-1);
         }
-        
-        TRegion r(start, end );
-        start.clear();
-        end.clear();
-        return r;
     }
-    
-    //return r;
-    // if no mums found between this cluster and any adjacent
-    //return mumfound;
+    TRegion r(start, end );
+    if ( this->sensitive )
+        r.strand = strand;
+    return r;
 }
-
 // }}}
 
 string Aligner::reversec( string seq )
@@ -1909,7 +1881,17 @@ void Aligner::setMums1(TRegion r1, vector<TMum>& mums, bool anchors = true, bool
                         }
                         
                     }
-                    startpos.push_back(list_mums[i].DSP[j]-1);
+                    if ( this->sensitive && j > 0 && !list_mums[i].forward[j] )
+                    {
+                        // A reverse-strand match was found in the reverse complement of the region
+                        // that was searched, so its position in the genome is counted back from the
+                        // end of that region. (Counting from the end of the genome is only the same
+                        // when the region is the whole genome, as in the anchor search.)
+                        long offset_in_rc = long(list_mums[i].DSP[j]) - 1 - long(rs[j].ini_region);
+                        startpos.push_back(long(rs[j].ini_region) + long(rs[j].len_region) - offset_in_rc - long(list_mums[i].LON));
+                    }
+                    else
+                        startpos.push_back(list_mums[i].DSP[j]-1);
                 }
                 if ( badmum )
                     continue;
@@ -1923,9 +1905,24 @@ void Aligner::setMums1(TRegion r1, vector<TMum>& mums, bool anchors = true, bool
                     }
                     bool ok = 1;
                     int extend_window = 3*list_mums[i].LON;
-                    TMum mum(startpos,list_mums[i].LON,isforward,this->genomes,ok );
+                    // in sensitive mode the start positions are already in genome coordinates
+                    TMum mum(startpos,list_mums[i].LON,isforward,this->genomes,ok,!this->sensitive );
 
                     if ( !ok || mum.length < 5)
+                        continue;
+
+                    // A region next to a match is searched for more of the same alignment, so a
+                    // match on the other strand of a genome does not belong to it.
+                    bool other_strand = false;
+                    for ( size_t t = 0; t < r1.strand.size() && t < mum.isforward.size(); t++)
+                    {
+                        if ( (mum.isforward[t] != 0) != (r1.strand[t] != 0) )
+                        {
+                            other_strand = true;
+                            break;
+                        }
+                    }
+                    if ( other_strand )
                         continue;
 
                     trim(mum);
@@ -2820,7 +2817,15 @@ void Aligner::setFinalClusters(void)
             if (max_length_region == 0)
                 max_length_region = 1;
             avg_length_region /= float(this->n);
-            if (this->diag_diff > 1.0)
+            if ( this->sensitive && max_length_region > 1 && ( float(nt->length) * SHORT_MATCH_GAP_FACTOR < max_length_region || float(cluster.length) * SHORT_MATCH_GAP_FACTOR < max_length_region ) )
+            {
+                // A short match, or a short cluster so far, is not joined across a gap of more than
+                // SHORT_MATCH_GAP_FACTOR times its length: with the search between the anchors
+                // reaching reverse-strand genomes, such a join can hold unrelated sequence.
+                addmum = false;
+                this->clusters.push_back(cluster);
+            }
+            else if (this->diag_diff > 1.0)
             {
                 if (max_length_region-min_length_region < this->diag_diff)
                 {
@@ -3338,6 +3343,7 @@ int main ( int argc, char* argv[] )
     Aligner align( genomes, genome_sizes, files, c, d, q, p, anchors, mums, random, clustalparams, fasta,factor,harsh,gcCount,atCount,shustring,doAlign,gridRun,cores,extendmums, header_to_index,pos_to_header,headers,calc_mumi,diag_diff,prefix,outdir,recomb_filter,doUnalign);
     // off unless the configuration file asks for it, so that a file without the key gets the default
     align.uniquePerStrand = iniFile.GetValueB( "MUM", "uniqueperstrand");
+    align.sensitive = iniFile.GetValueB( "MUM", "sensitive");
     for ( ssize i = 0; i < align.n; i ++ )
     {
         align.mumlayout.push_back(mumrow);
