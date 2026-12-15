@@ -2745,7 +2745,8 @@ void Aligner::setFinalClusters(void)
                 }
                 else if ( !nt->isforward.at(k) && (cluster.mums.back().start.at(k) - nt->end.at(k))  >  max_length_region)
                 {
-                    max_length_region = nt->start.at(k) - cluster.end.at(k);
+                    // on the reverse strand the next match lies before the cluster in the genome
+                    max_length_region = cluster.mums.back().start.at(k) - nt->end.at(k);
                 }
                 
                 if ( nt->isforward.at(k) && (nt->start.at(k) - cluster.end.at(k)) <  min_length_region)
