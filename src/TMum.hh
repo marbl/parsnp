@@ -32,7 +32,6 @@ public:
   long getid(void);
   void trimleft();
   void trimright();
-  ~TMum();
 
   friend int operator<(const TMum &m1, const TMum &m2);
   friend int operator==(const TMum &m1, const TMum &m2);

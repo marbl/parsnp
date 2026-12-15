@@ -94,9 +94,6 @@ TMum::TMum( vector<long>& start, long length)
   this->id = counter++;
 }
 
-TMum::~TMum()
-{}
-
 long TMum::getid( void )
 {
 	return this->id;

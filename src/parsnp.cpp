@@ -66,6 +66,7 @@
 #include <iomanip>
 #include <limits>
 #include <map>
+#include <set>
 #include <sstream>
 
 #define OMP_NUM_THREADS 36
@@ -191,10 +192,19 @@ bool Aligner::doWork(void)
  
     ppmumcount = 0;
 
-    while ( ! this->regions.empty() )
+    // The queue is read through a head index: erasing its first element and re-sorting all of it on
+    // every pass copied every remaining region (three vectors of n entries each) each time.
+    size_t head = 0;
+    while ( head < this->regions.size() )
     {
-        currRegion = this->regions.front();
-        this->regions.erase(this->regions.begin());
+        currRegion = this->regions[head];
+        head++;
+        if ( head >= 4096 )
+        {
+            // drop the regions already processed
+            this->regions.erase(this->regions.begin(), this->regions.begin()+head);
+            head = 0;
+        }
         mums.clear();
         
         this->setMums1(currRegion, mums, false, false);
@@ -290,13 +300,13 @@ bool Aligner::doWork(void)
         }
         // }}}
         
-        if ( !(this->regions.empty()) )
-            sort ( this->regions.begin(), this->regions.end() );
+        if ( head < this->regions.size() )
+            sort ( this->regions.begin()+head, this->regions.end() );
         
         ulong rsize = this->regions.size();
-        if ( rsize )
+        if ( rsize > head )
         {
-            for ( ulong mregion = 0; mregion < rsize-1; mregion++)
+            for ( ulong mregion = head; mregion < rsize-1; mregion++)
             {
                 if( this->regions.at(mregion) == this->regions.at(mregion+1))
                 {
@@ -308,6 +318,7 @@ bool Aligner::doWork(void)
         }
         
     }
+    this->regions.clear();
     
     // }}}
     
@@ -434,68 +445,57 @@ void Aligner::filterRandom1(int rvalue )
 /////////////////////////////////////////
 void Aligner::filterRandomClustersSimple1( void )
 {
-    vector<long> start, end;
-    
-    Cluster ct;
-    string sOutput;
-    bool adjacentR = true;
-    
+    // Drop the clusters that are not longer than c, and their MUMs. The last cluster (after sorting)
+    // is always kept, as before. One pass over the clusters and one over the MUMs: erasing each
+    // cluster and each of its MUMs from the middle of the vectors was quadratic.
     sort( this->clusters.begin(), this->clusters.end());
-    TMum mt;
-    ulong nsize = 0;
     ulong numclusters = this->clusters.size();
+    if ( numclusters == 0 )
+        return;
     
-    vector<long> clustersToDelete;
-    for ( ulong csize = 0; csize < numclusters-1; csize++)
+    set<long> filtered_mum_ids;
+    vector<Cluster> kept_clusters;
+    for ( ulong csize = 0; csize < numclusters; csize++)
     {
-        if ( this->clusters.at(csize).length <= this->c )
+        Cluster &cl = this->clusters[csize];
+        if ( csize < numclusters-1 && cl.length <= this->c )
         {
             this->filtered_clusters+=1;
-            
-            this->rndclusters.push_back(this->clusters.at(csize));
-            ulong mumid = 0;
-            ulong numums =  this->clusters.at(csize).mums.size();
-            for ( ulong msize = 0; msize < numums; msize++)
+            this->rndclusters.push_back(cl);
+            for ( ulong msize = 0; msize < cl.mums.size(); msize++)
             {
-                
-                mt = this->clusters.at(csize).mums.at(msize);
+                TMum &mt = cl.mums[msize];
                 this->filtered+=1;
-                
                 this->rndmums.push_back(mt);
-                
                 for ( ssize k = 0; k < this->n; k++)
                 {
                     for ( int m = mt.start.at(k); m <  mt.end.at(k); m++)
                     {
                         this->mumlayout[k][m] = 0;
                     }
-                    
                 }
-                mumid = this->clusters.at(csize).mums.at(msize).getid();
-                ulong nummums = this->mums.size();
-                for ( ulong mmsize = 0; mmsize < nummums; mmsize++)
-                {
-                    if( this->mums.at(mmsize).getid() == mumid )
-                    {
-                        this->mums.erase(this->mums.begin()+mmsize);
-                        mmsize-=1;
-                        nummums-=1;
-                        if(mmsize < 0 )
-                            mmsize = 0;
-                        break;
-                    }
-                }
+                filtered_mum_ids.insert(mt.getid());
             }
-            this->clusters.erase(this->clusters.begin()+csize);
-            csize-=1;
-            if(csize < 0 )
-                csize = 0;
-            numclusters-=1;
-            
         }
-        
+        else
+            kept_clusters.push_back(cl);
     }
-
+    this->clusters.swap(kept_clusters);
+    
+    if ( !filtered_mum_ids.empty() )
+    {
+        vector<TMum> kept_mums;
+        for ( ulong i = 0; i < this->mums.size(); i++)
+        {
+            // one MUM per id is removed, as before
+            set<long>::iterator f = filtered_mum_ids.find(this->mums[i].getid());
+            if ( f != filtered_mum_ids.end() )
+                filtered_mum_ids.erase(f);
+            else
+                kept_mums.push_back(this->mums[i]);
+        }
+        this->mums.swap(kept_mums);
+    }
 }
 /////////////////////////////////////////
 // Aligner::writeOutput
@@ -602,19 +602,19 @@ void Aligner::writeOutput(string psnp,vector<float>& coveragerow)
         if(ct.type==1)
             total_clusters++;
     }
-    xmfafile << "#FormatVersion Mauve" << endl;
-    xmfafile << "#SequenceCount " << nnum << endl;
+    xmfafile << "#FormatVersion Mauve" << "\n";
+    xmfafile << "#SequenceCount " << nnum << "\n";
     for (int zz = 0; zz < nnum; zz++)
     {
         if ( 1)
         {
-            xmfafile << "##SequenceIndex " << zz+1 << endl;
-            xmfafile << "##SequenceFile " << allfasta.at(zz) << endl;
-            xmfafile << "##SequenceHeader " << this->headers.at(zz) << endl;
-            xmfafile << "##SequenceLength " << this->genome_sizes.at(zz) << "bp" << endl;
+            xmfafile << "##SequenceIndex " << zz+1 << "\n";
+            xmfafile << "##SequenceFile " << allfasta.at(zz) << "\n";
+            xmfafile << "##SequenceHeader " << this->headers.at(zz) << "\n";
+            xmfafile << "##SequenceLength " << this->genome_sizes.at(zz) << "bp" << "\n";
         }
     }
-    xmfafile << "#IntervalCount " << total_clusters << endl;
+    xmfafile << "#IntervalCount " << total_clusters << "\n";
     
     std::vector< vector<string> > tempalign2(allclusters.size(),std::vector<string>(nnum));//[allclusters.size()][nnum];
     int numt = this->cores;
@@ -1104,38 +1104,38 @@ void Aligner::writeOutput(string psnp,vector<float>& coveragerow)
                         }
                         if ( !ct.mums.at(0).isforward.at(i) )
                         {
-                            xmfafile << "- cluster" << b << " " << hdr1 << ":p" << (ct.start.at(i) - seqstart) + 1 + ct.mums.at(0).length + offset << endl;
+                            xmfafile << "- cluster" << b << " " << hdr1 << ":p" << (ct.start.at(i) - seqstart) + 1 + ct.mums.at(0).length + offset << "\n";
                             if(recomb_filter)
                             {
                                 
-                                clcbfile << "- cluster" << b << " "  << hdr1 << ":p" << (ct.start.at(i)-seqstart)+ 1 + ct.mums.at(0).length + offset << endl;
+                                clcbfile << "- cluster" << b << " "  << hdr1 << ":p" << (ct.start.at(i)-seqstart)+ 1 + ct.mums.at(0).length + offset << "\n";
                             }
                         } // Tenery added for single contigs
                         else
                         {
-                            xmfafile << "+ cluster" << b << " "  << hdr1 << ":p" << (ct.start.at(i)-seqstart)+ 1 + offset << endl;
+                            xmfafile << "+ cluster" << b << " "  << hdr1 << ":p" << (ct.start.at(i)-seqstart)+ 1 + offset << "\n";
                             if(recomb_filter)
                             {
-                                clcbfile << "+ cluster" << b << " "  << hdr1 << ":p" << (ct.start.at(i)-seqstart)+ 1 + offset << endl;
+                                clcbfile << "+ cluster" << b << " "  << hdr1 << ":p" << (ct.start.at(i)-seqstart)+ 1 + offset << "\n";
                             }
                         }
                         for( k = 0; k+width < s1s.size();)
                         {
                             if(recomb_filter)
                             {
-                                clcbfile << s1s.substr(k,width) << endl;
+                                clcbfile << s1s.substr(k,width) << "\n";
                             }
-                            xmfafile << s1s.substr(k,width) << endl;
+                            xmfafile << s1s.substr(k,width) << "\n";
                             k+= width;
                         }
                         if (recomb_filter)
                         {
-                            clcbfile << s1s.substr(k,s1s.size()-k) << endl;
+                            clcbfile << s1s.substr(k,s1s.size()-k) << "\n";
                         }
-                        xmfafile << s1s.substr(k,s1s.size()-k) << endl;
+                        xmfafile << s1s.substr(k,s1s.size()-k) << "\n";
                     }
                 }
-                xmfafile << "=" << endl;
+                xmfafile << "=" << "\n";
                 written_clusters++;
             }
         }
@@ -1691,25 +1691,46 @@ void Aligner::setMums1(TRegion r1, vector<TMum>& mums, bool anchors = true, bool
         }
         ulong *tempMSP;
         tempMSP = new ulong[rs[0].len_region];
-        for (ssize i = 0; i < this->n-1; i++)
+        // The search of each genome against the reference (Find_UM, forward and reverse strand) only
+        // reads the suffix graph, so the genomes are searched in parallel, each thread with its own
+        // tables. The results are folded into Master in genome order (omp ordered): Merge_Master
+        // depends on what was merged before. Only for large regions; the many small regions of the
+        // recursive search are not worth a thread team.
+        const long num_queries = long(this->n)-1;
+        const ulong len_ref_region = rs[0].len_region;
+#pragma omp parallel num_threads(this->cores) if(len_ref_region >= 100000 && num_queries > 1)
         {
-
-            SPF[i].MSP = new ulong[rs[0].len_region];
-            SPR[i].MSP = new ulong[2];
-            SPF[i].forward = new char[rs[0].len_region];
-            SPR[i].forward = new char[rs[0].len_region];
-            for ( j = 0; j < rs[0].len_region;j++)
+            UM *threadPair = new UM[len_ref_region];
+            UM *threadPairRC = new UM[len_ref_region];
+            ulong *threadMSP = new ulong[len_ref_region];
+#pragma omp for ordered schedule(dynamic,1)
+            for (long i = 0; i < num_queries; i++)
             {
-                SPF[i].forward[j] = (char)1;
-                SPR[i].forward[j] = (char)0;
-                tempMSP[j] = 0;
-            }
+                SPF[i].MSP = new ulong[len_ref_region];
+                SPR[i].MSP = new ulong[2];
+                SPF[i].forward = new char[len_ref_region];
+                SPR[i].forward = new char[len_ref_region];
+                for ( ulong jj = 0; jj < len_ref_region; jj++)
+                {
+                    SPF[i].forward[jj] = (char)1;
+                    SPR[i].forward[jj] = (char)0;
+                    threadMSP[jj] = 0;
+                    threadPair[jj].UP = threadPair[jj].EP = 0;
+                    threadPairRC[jj].UP = threadPairRC[jj].EP = 0;
+                }
 
-            Find_UM(csg, rs[i+1].sequence, SPF[i].MSP, Pair);
-            Find_UM(csg, rs[i+1].rc, tempMSP, PairRC);
-            Intersect_UM(csg, Master, Pair, rs[0].len_region, SPF[i].MSP);
-            Intersect_UM(csg, MasterRC, PairRC, rs[0].len_region, tempMSP);
-            Merge_Master( Master, MasterRC, rs[0].len_region, rs[i+1].len_region, SPF, SPR, tempMSP,i);
+                Find_UM(csg, rs[i+1].sequence, SPF[i].MSP, threadPair);
+                Find_UM(csg, rs[i+1].rc, threadMSP, threadPairRC);
+#pragma omp ordered
+                {
+                    Intersect_UM(csg, Master, threadPair, len_ref_region, SPF[i].MSP);
+                    Intersect_UM(csg, MasterRC, threadPairRC, len_ref_region, threadMSP);
+                    Merge_Master( Master, MasterRC, len_ref_region, rs[i+1].len_region, SPF, SPR, threadMSP, i);
+                }
+            }
+            delete [] threadPair;
+            delete [] threadPairRC;
+            delete [] threadMSP;
         }
 
         vector<Mum> list_mums;
@@ -2082,7 +2103,7 @@ void Aligner::setMumi(TRegion r1, vector<TMum>& mums, bool anchors = true, bool 
 #pragma omp for schedule(dynamic) //static, 1)
             for (iix = 0; iix < this->n-1; iix++)
             {
-                map<int, int> amums;
+                vector<char> amums(rs[0].len_region, 0); // reference positions covered by a match
                 
                 
                 
@@ -2104,7 +2125,6 @@ void Aligner::setMumi(TRegion r1, vector<TMum>& mums, bool anchors = true, bool 
                     SPF[0].forward[j] = (char)1;
                     SPR[0].forward[j] = (char)0;
                     tempMSP[j] = 0;
-                    amums[j] = 0;
                 }
                 
                 for (int ix = 0; ix < int(rs[0].len_region); ix++)
@@ -2155,7 +2175,8 @@ void Aligner::setMumi(TRegion r1, vector<TMum>& mums, bool anchors = true, bool 
                         {
                             while (ii < M_LON1)
                             {
-                                amums[k+ii] = 1;
+                                if (size_t(k+ii) < amums.size())
+                                    amums[k+ii] = 1;
                                 ii++;
                             }
                         }
@@ -2165,11 +2186,10 @@ void Aligner::setMumi(TRegion r1, vector<TMum>& mums, bool anchors = true, bool 
                         }
                     }
                 }
-                std::map<int,int>::iterator ip;
                 total_M_LON = 0;
-                for (ip = amums.begin(); ip != amums.end(); ++ip)
+                for (size_t ip = 0; ip < amums.size(); ++ip)
                 {
-                    total_M_LON += ip->second;
+                    total_M_LON += amums[ip];
                 }
                 
                 float avg_region_len = float(rs[0].len_region+rs[iix+1].len_region)/2.0;

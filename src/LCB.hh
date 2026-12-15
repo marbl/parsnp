@@ -29,7 +29,6 @@ public:
     Cluster();
     Cluster( TMum, int type=1);
 
-    ~Cluster();
     void addMum ( TMum);
     
     void clear ( void );

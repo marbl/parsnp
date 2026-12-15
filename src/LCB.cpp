@@ -55,5 +55,3 @@ int operator<( const Cluster &c1, const Cluster &c2)
     return  c1.start.at(0) < c2.start.at(0);
     
 }
-Cluster::~Cluster()
-{}

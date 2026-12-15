@@ -19,7 +19,6 @@ public:
   vector<long> start,end, length;
   TRegion();
   TRegion  ( vector<long>& , vector<long>&) ;
-  ~TRegion();
   int  getId       ( void          );
   void getLength   ( void          );
   void getStart    ( vector<long>& );
