@@ -850,7 +850,16 @@ def parse_genbank_files(cmd_args, output_dir):
     return genbank_ref, genbank_files
 
 
-def check_for_dependencies(use_phipack, use_fasttree):
+def pyspoa_is_missing():
+    """True if pyspoa, which the merge of a partitioned run needs, cannot be imported."""
+    try:
+        import spoa
+    except ImportError:
+        return True
+    return False
+
+
+def check_for_dependencies(use_phipack, use_fasttree, use_mash=False, use_ani=False):
     '''
     Routine to check for the main dependencies for parsnp and exits the program if one is missing.
 
@@ -858,12 +867,17 @@ def check_for_dependencies(use_phipack, use_fasttree):
     1) Profile (if -x or --recomb-filter), 
     2) Raxml (if !use_fasttree) else one of the main FastTree executables 
     3) harvesttools
+    4) mash (if --use-mash) and fastANI (if --use-ani)
     '''
     missing = False
     exe = "harvesttools"
     if shutil.which(exe) is None:
         missing = True
         logger.critical("{} not in system path!".format(exe))
+    for wanted, exe, option in ((use_mash, "mash", "--use-mash"), (use_ani, "fastANI", "--use-ani")):
+        if wanted and shutil.which(exe) is None:
+            missing = True
+            logger.critical(f"{exe} not in system path! It is needed for {option}.")
     if use_phipack:
         exe = "Profile"
         if shutil.which(exe) is None:
@@ -1551,7 +1565,7 @@ if __name__ == "__main__":
         handler.setLevel(logging_level)
 
     # 2) Check for dependencies
-    check_for_dependencies(recomb_filter, use_fasttree)
+    check_for_dependencies(recomb_filter, use_fasttree, use_mash, use_ani)
 
     if mumi_only and not use_parsnp_mumi:
         logger.critical("-M/--mumi_only reports MUMi distances and cannot be combined with --use-ani/--use-mash")
@@ -1682,6 +1696,11 @@ SETTINGS:
 
     # Uses biopython to parse the inputs (just checking it again)
     input_files, fnafiles, fnaf_sizes = parse_input_files(input_files, curated, args.validate_input)
+    if not args.no_partition and len(fnafiles) >= 2*args.min_partition_size and pyspoa_is_missing():
+        logger.warning(
+            "pyspoa is not installed. It is needed to merge partitions, so this run will stop after genome "
+            f"filtering if {2*args.min_partition_size} or more genomes are left. Install pyspoa "
+            "(e.g. `conda install -c bioconda pyspoa`) or use --no-partition.")
 
     # if ref in fnafiles:
         # fnafiles.remove(ref)
@@ -1937,6 +1956,13 @@ SETTINGS:
             pass
 
     else:
+        if pyspoa_is_missing():
+            logger.critical(
+                f"{len(finalfiles)} genomes are run in partitions (the default from "
+                f"{2*args.min_partition_size} genomes), and merging the partitions needs pyspoa, which "
+                "is not installed. Install it (e.g. `conda install -c bioconda pyspoa`) or run all "
+                "genomes at once with --no-partition.")
+            sys.exit(1)
         import partition 
         if args.unaligned:
             logger.warning("-u/--unaligned has no effect on a partitioned run: parsnp.unalign will not be "
