@@ -1826,12 +1826,12 @@ SETTINGS:
                     fraglen = min(
                         3000, 
                         max(500, reflen // 100))
-                    if randomly_selected_ref:
-                        logger.warning("You have not selected a reference and are using ANI filter. All-to-all FastANI will be performed in order to obtain the best reference. As this is O(N^2), it is advised to select a reference genome if you have many query sequences.")
+                    # Always against the reference that is aligned to. With -r ! this used to be an
+                    # all-vs-all run (N^2 comparisons) whose "best" genome was then used for the filter
+                    # but not as the reference, so genomes were kept by their ANI to a different genome.
                     command = " ".join([
                             "fastANI",
-                            ("--rl" if randomly_selected_ref else "-r"), 
-                            shlex.quote(all_genomes_fname if randomly_selected_ref else ref),
+                            "-r", shlex.quote(ref),
                             "--ql", shlex.quote(all_genomes_fname),
                             "--fragLen", str(fraglen),
                             "-t", str(threads),
@@ -1845,6 +1845,12 @@ SETTINGS:
                             if float(line[2]) >= min_ani_cutoff and (int(line[3]) / int(line[4])) * 100 >= args.min_ref_cov:
                                 genome_to_genomes[line[1]].append(line[0])
 
+                        if not genome_to_genomes:
+                            logger.critical(
+                                f"No genome passed the ANI filter (--min-ani {min_ani_cutoff}, --min-ref-cov "
+                                f"{args.min_ref_cov}) against the reference. See {outputDir}/fastANI.tsv; "
+                                "lower the cutoffs or choose another reference.")
+                            sys.exit(1)
                         ani_ref = max(genome_to_genomes, key=(lambda key: len(genome_to_genomes[key])))
                         if autopick_ref:
                             auto_ref = ani_ref
