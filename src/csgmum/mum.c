@@ -89,7 +89,7 @@ void Merge_Pair(UM *Pair, UM *PairRC, int size, int length,SP *SPF, SP *SPR, int
 	}
     
 }
-void Merge_Master(UM *Master, UM *MasterRC, int size, int length, SP *SPF, SP *SPR, ulong* MSP, int pos )
+void Merge_Master(UM *Master, UM *MasterRC, int size, int length, SP *SPF, SP *SPR, ulong* MSP, int pos, int *OtherStrandEP )
 {
 	int i = 0;
 	int k = 0;
@@ -97,6 +97,17 @@ void Merge_Master(UM *Master, UM *MasterRC, int size, int length, SP *SPF, SP *S
     
     while (k < size)
     {
+        
+        // The strand with the longer match is used for this genome. The match on the other strand
+        // ends at the smaller EP: a MUM that starts here and ends at or before it would occur on
+        // both strands of the genome, so it is not unique. Keep the largest such end over all genomes
+        // (OtherStrandEP may be NULL when it is not needed).
+        if ( OtherStrandEP )
+        {
+            int other = Master[k].EP < MasterRC[k].EP ? Master[k].EP : MasterRC[k].EP;
+            if ( other > OtherStrandEP[k] )
+                OtherStrandEP[k] = other;
+        }
         
         if ( Master[k].EP > MasterRC[k].EP )
         {

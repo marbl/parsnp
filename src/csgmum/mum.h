@@ -51,7 +51,7 @@ void Find_UM(CSG *csg, const char *s,ulong *SP, UM *Pair);
 void Intersect_UM(CSG *csg, UM *Master, UM *Pair, int size, ulong *SP);
 
 void Merge_Pair(UM *Pair, UM *PairRC, int size, int length, SP *SPF, SP *SPR, int pos);
-void Merge_Master( UM *Master, UM *MasterRC, int size, int length, SP *SPF, SP *SPR, ulong * MSP, int pos);
+void Merge_Master( UM *Master, UM *MasterRC, int size, int length, SP *SPF, SP *SPR, ulong * MSP, int pos, int *OtherStrandEP);
 
 int
 Find_MUM(

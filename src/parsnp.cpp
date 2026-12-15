@@ -100,6 +100,7 @@ Aligner::Aligner( vector<string>& genomes , vector<int>& genome_sizes, vector<st
     
     // {{{ variables
     this->doUnalign = doUnalign;
+    this->uniquePerStrand = false;
     this->diag_diff = diag_diff;
     this->calc_mumi = calc_mumi;
     this->hdr2idx = header_to_index;
@@ -1676,6 +1677,9 @@ void Aligner::setMums1(TRegion r1, vector<TMum>& mums, bool anchors = true, bool
         PairRC   =  new UM[rs[0].len_region];
         SPF = new SP[this->n-1];
         SPR = new SP[this->n-1];
+        // for each reference position, how far a match on the strand that was not used extends in
+        // any genome (see Merge_Master), or on the reverse strand of the reference itself
+        int *OtherStrandEP = new int[rs[0].len_region]();
         
         
         time ( &start);
@@ -1698,6 +1702,31 @@ void Aligner::setMums1(TRegion r1, vector<TMum>& mums, bool anchors = true, bool
         // recursive search are not worth a thread team.
         const long num_queries = long(this->n)-1;
         const ulong len_ref_region = rs[0].len_region;
+        if ( !this->uniquePerStrand )
+        {
+            // The reference against its own reverse complement: a stretch that also occurs on the
+            // other strand of the reference is not unique in the reference.
+            UM *selfMaster = new UM[len_ref_region];
+            UM *selfPair = new UM[len_ref_region];
+            ulong *selfMSP = new ulong[len_ref_region];
+            for ( ulong jj = 0; jj < len_ref_region; jj++)
+            {
+                selfMaster[jj].UP = 0;
+                selfMaster[jj].EP = len_ref_region;
+                selfPair[jj].UP = selfPair[jj].EP = 0;
+                selfMSP[jj] = 0;
+            }
+            Find_UM(csg, rs[0].rc, selfMSP, selfPair);
+            Intersect_UM(csg, selfMaster, selfPair, len_ref_region, selfMSP);
+            for ( ulong jj = 0; jj < len_ref_region; jj++)
+            {
+                if ( selfMaster[jj].EP > OtherStrandEP[jj] )
+                    OtherStrandEP[jj] = selfMaster[jj].EP;
+            }
+            delete [] selfMaster;
+            delete [] selfPair;
+            delete [] selfMSP;
+        }
 #pragma omp parallel num_threads(this->cores) if(len_ref_region >= 100000 && num_queries > 1)
         {
             UM *threadPair = new UM[len_ref_region];
@@ -1725,7 +1754,7 @@ void Aligner::setMums1(TRegion r1, vector<TMum>& mums, bool anchors = true, bool
                 {
                     Intersect_UM(csg, Master, threadPair, len_ref_region, SPF[i].MSP);
                     Intersect_UM(csg, MasterRC, threadPairRC, len_ref_region, threadMSP);
-                    Merge_Master( Master, MasterRC, len_ref_region, rs[i+1].len_region, SPF, SPR, threadMSP, i);
+                    Merge_Master( Master, MasterRC, len_ref_region, rs[i+1].len_region, SPF, SPR, threadMSP, i, this->uniquePerStrand ? NULL : OtherStrandEP);
                 }
             }
             delete [] threadPair;
@@ -1769,7 +1798,8 @@ void Aligner::setMums1(TRegion r1, vector<TMum>& mums, bool anchors = true, bool
             curr_EP = Master[k].EP;
             curr_UP = Master[k].UP;
             k_SP = k;
-            if ((Master[k].EP > M_EP) && (Master[k].UP < Master[k].EP))
+            // a match that also occurs on the other strand of the reference or of a genome is not unique
+            if ((Master[k].EP > M_EP) && (Master[k].UP < Master[k].EP) && (Master[k].EP > OtherStrandEP[k]))
             {
                 
                 M_EP = Master[k].EP;
@@ -1812,6 +1842,7 @@ void Aligner::setMums1(TRegion r1, vector<TMum>& mums, bool anchors = true, bool
        
         delete[] Master;
         delete [] MasterRC;
+        delete[] OtherStrandEP;
         delete[] Pair;
         delete[] PairRC;
         for ( ssize i = 0; i < this->n-1; i++)
@@ -2139,7 +2170,7 @@ void Aligner::setMumi(TRegion r1, vector<TMum>& mums, bool anchors = true, bool 
                 Find_UM(csg, rs[iix+1].rc, tempMSP, PairRC);                
                 Intersect_UM(csg, Master, Pair, rs[0].len_region, SPF[0].MSP);
                 Intersect_UM(csg, MasterRC, PairRC, rs[0].len_region, tempMSP);
-                Merge_Master( Master, MasterRC, rs[0].len_region, rs[iix+1].len_region, SPF, SPR, tempMSP, 0);
+                Merge_Master( Master, MasterRC, rs[0].len_region, rs[iix+1].len_region, SPF, SPR, tempMSP, 0, NULL);
                 int M_EP1 = 0;
                 int M_UP1 = 0;
                 int next_UP1 = 0,next_EP1=0;
@@ -3304,6 +3335,8 @@ int main ( int argc, char* argv[] )
     printf("        Finished processing input sequences, elapsed time: %.0lf seconds\n\n", dif );
     
     Aligner align( genomes, genome_sizes, files, c, d, q, p, anchors, mums, random, clustalparams, fasta,factor,harsh,gcCount,atCount,shustring,doAlign,gridRun,cores,extendmums, header_to_index,pos_to_header,headers,calc_mumi,diag_diff,prefix,outdir,recomb_filter,doUnalign);
+    // off unless the configuration file asks for it, so that a file without the key gets the default
+    align.uniquePerStrand = iniFile.GetValueB( "MUM", "uniqueperstrand");
     for ( ssize i = 0; i < align.n; i ++ )
     {
         align.mumlayout.push_back(mumrow);
