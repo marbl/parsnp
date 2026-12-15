@@ -12,6 +12,7 @@ import logging
 from pathlib import Path
 from multiprocessing import Pool
 from functools import partial
+from itertools import accumulate
 from collections import namedtuple, defaultdict, Counter
 from typing import List, Tuple, Mapping, TextIO
 
@@ -168,30 +169,14 @@ def trim(aln: MultipleSeqAlignment,
         logger.critical("Reference alignment not found!")
         raise
     
+    ref_str = str(ref_rec.seq)
     # ref_psum[i] = number of nucleotides in first i columns
-    ref_psum = [0]*(len(ref_rec.seq) + 1)
-    for i in range(1, len(ref_rec.seq)+1):
-        ref_psum[i] = ref_psum[i-1] + (0 if ref_rec.seq[i-1] == '-' else 1)
-        
+    ref_psum = [0] + list(accumulate(0 if c == '-' else 1 for c in ref_str))
     # ref_ssum[i] = number of nucleotides in last i columns
-    ref_ssum = [0]*(len(ref_rec.seq) + 1)
-    for i in range(1, len(ref_rec.seq)+1):
-        ref_ssum[i] = ref_ssum[i-1] + (0 if ref_rec.seq[-i] == '-' else 1)
-    
-    # aln_psum[j][i] = number of nucleotides in first i columns of the jth sequence 
-    aln_psum = [[0]*(len(ref_rec.seq) + 1) for _ in range(len(aln))]
-    # aln_ssum[j][i] = number of nucleotides in last i columns of the jth sequence 
-    aln_ssum = [[0]*(len(ref_rec.seq) + 1) for _ in range(len(aln))]
-    
-    for rec_idx, rec in enumerate(aln):
-        psum, ssum = aln_psum[rec_idx], aln_ssum[rec_idx]
-        # psum[i] = number of nucleotides in first i columns
-        for i in range(1, len(ref_rec.seq)+1):
-            psum[i] = psum[i-1] + (0 if rec.seq[i-1] == '-' else 1)
-
-        # ssum[i] = number of nucleotides in last i columns
-        for i in range(1, len(ref_rec.seq)+1):
-            ssum[i] = ssum[i-1] + (0 if rec.seq[-i] == '-' else 1)
+    ref_ssum = [0] + list(accumulate(0 if c == '-' else 1 for c in reversed(ref_str)))
+    # The other rows are only asked for the number of nucleotides left and right of each cut, so
+    # count the gaps there instead of building both prefix sums for every row.
+    row_strs = [str(rec.seq) for rec in aln]
     
     for interval_idx, trimmed_interval in (enumerate(trimmed_intervals)):
         aln_seqs = copy.deepcopy(empty_seqs)
@@ -211,8 +196,9 @@ def trim(aln: MultipleSeqAlignment,
             left_bases_trim = 0
             right_bases_trim = 0
                 
-            left_bases_trim = aln_psum[seq_idx][left_cols_to_skip]
-            right_bases_trim = aln_ssum[seq_idx][right_cols_to_skip]
+            row = row_strs[seq_idx]
+            left_bases_trim = left_cols_to_skip - row.count('-', 0, left_cols_to_skip)
+            right_bases_trim = right_cols_to_skip - row.count('-', len(row) - right_cols_to_skip)
     
             if rec.annotations["strand"] == -1:
                 new_rec.annotations["start"] += right_bases_trim
