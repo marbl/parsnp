@@ -574,6 +574,8 @@ def get_intersected_intervals(
     Returns:
         A mapping which maps reference contigs to the intersected intervals for that contig.
     """
+    if len(chunk_to_invervaldict) == 0:
+        raise ValueError("No partition produced an alignment; nothing to intersect.")
     first_chunk = list(chunk_to_invervaldict.keys())[0]
     intersected_interval_dict = copy.deepcopy(chunk_to_invervaldict[first_chunk])
 
@@ -604,6 +606,16 @@ def get_intersected_intervals(
         num_ints += len(intervals)
 
     logger.info(f"Partition stats: Mean bp covered = {np.mean(bp_covered):.2f}\tMean LCB count = {np.mean(num_clusters):.2f}")
+    # Name the partitions that limit the core genome, so that a single bad genome can be tracked down.
+    by_cov = sorted(zip(bp_covered, chunk_to_invervaldict.keys()))
+    median_cov = float(np.median(bp_covered))
+    low = [(bp, cl) for bp, cl in by_cov if bp < 0.5 * median_cov]
+    if intersection_sum == 0 or low:
+        shown = low if low else by_cov[:5]
+        logger.warning(
+            "Lowest-coverage partitions (bp of reference aligned): "
+            + ", ".join(f"{CHUNK_PREFIX}-{cl}: {bp}" for bp, cl in shown[:10])
+            + f" (median {median_cov:.0f})")
     logger.info(f"After intersection:            {intersection_sum} reference bases over {num_ints} clusters")
     return intersected_interval_dict
 

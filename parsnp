@@ -8,6 +8,7 @@
 import os, sys, string, random, subprocess, time, operator, math, datetime, numpy #pysam
 from collections import defaultdict, namedtuple, Counter
 import shutil
+import fnmatch
 import multiprocessing
 import shlex
 import bisect
@@ -401,6 +402,37 @@ def is_valid_dir(parser, arg):
         parser.error( "The directory %s does not exist\n" % (arg))
     if len(glob("%s/*"%(arg))) == 0:
         parser.error("The director %s is empty"%(arg))
+
+
+# Options that are still accepted, so that existing command lines keep working, but that nothing reads:
+# (attribute of the parsed arguments, its default, how to name it, why it has no effect)
+INEFFECTIVE_OPTIONS = [
+    ("alignment_program", "muscle", "-n/--alignment-program",
+     "parsnp_core always aligns with its built-in libMUSCLE; the alignment program cannot be changed"),
+    ("max_mumi_distance", None, "-mmd/--max-mumi-distance", "use -U/--max-mumi-distr-dist to set the MUMi cutoff"),
+    ("extend_ani_cutoff", 0.95, "--extend-ani-cutoff", "LCB extension does not use it"),
+    ("extend_indel_cutoff", 50, "--extend-indel-cutoff", "LCB extension does not use it"),
+    ("match_score", 5, "--match-score", "LCB extension does not use it"),
+    ("mismatch_penalty", -4, "--mismatch-penalty", "LCB extension does not use it"),
+    ("gap_penalty", -2, "--gap-penalty", "LCB extension does not use it"),
+]
+
+
+def check_ineffective_options(args):
+    '''
+    Warn about options that were set to something other than their default but have no effect, and stop
+    on -i/--inifile, which has not worked since the output directory layout changed (it looks for ini
+    files that are never written and always ended in "ini file ... does not exist" or a failed command).
+    Works from the parsed arguments, so every spelling argparse accepts is covered (--opt=value,
+    abbreviations, -nmafft).
+    '''
+    if args.inifile is not None:
+        logger.critical("-i/--inifile is not supported by this version of Parsnp. Use the command-line "
+                        "options instead; the ini files of a run are written to its output directory.")
+        sys.exit(1)
+    for dest, default, name, why in INEFFECTIVE_OPTIONS:
+        if getattr(args, dest) != default:
+            logger.warning(f"{name} has no effect and is ignored: {why}.")
 
 
 def parse_args():
@@ -856,7 +888,68 @@ def check_for_dependencies(use_phipack, use_fasttree):
         sys.exit(1)
 
 
-def create_output_directory(output_dir, overwrite=False):
+# Everything a Parsnp run (this version or an older one) leaves at the top of its output directory.
+PARSNP_OUTPUT_DIRS = {"config", "log", "partition", "tmp", "blocks"}
+PARSNP_OUTPUT_PATTERNS = ("parsnp.*", "parsnpAligner.*", "psnn.ini", "all.mumi", "all_mumi.ini", "fastANI.tsv",
+                          "alltogether.fasta", "*.ref", "*.reps", "*.aln",
+                          "RAxML_*", ".DS_Store")
+
+
+def _is_same_or_inside(child, parent):
+    '''True if `child` is `parent` or lies below it. Compares files, not strings, so it also holds on
+    case-insensitive file systems and through symlinks.'''
+    cur = os.path.realpath(child)
+    while True:
+        try:
+            if os.path.samefile(cur, parent):
+                return True
+        except OSError:
+            pass
+        up = os.path.dirname(cur)
+        if up == cur:
+            return False
+        cur = up
+
+
+def overwrite_refusal(path, input_paths=()):
+    '''
+    Why --fo/--force-overwrite must not delete `path`, or None if it may: `path` has to be an empty
+    directory, or a directory in which every entry is something a Parsnp run writes and that has the
+    layout of a run. It must not be a symlink, nor hold the working directory or an input of this run.
+    '''
+    path = os.path.normpath(path)   # "link/" names the link's target; test the link itself
+    if os.path.islink(path):
+        return "it is a symbolic link"
+    if not os.path.isdir(path):
+        return "it is not a directory"
+    if _is_same_or_inside(os.getcwd(), path):
+        return "the current working directory is inside it"
+    for inp in input_paths:
+        if inp and os.path.exists(inp) and _is_same_or_inside(inp, path):
+            return f"the input {inp} is inside it"
+    entries = os.listdir(path)
+    if not entries:
+        return None
+    unknown = sorted(
+        e for e in entries
+        if not (e in PARSNP_OUTPUT_DIRS and os.path.isdir(os.path.join(path, e)) and not os.path.islink(os.path.join(path, e)))
+        and not (any(fnmatch.fnmatchcase(e, pat) for pat in PARSNP_OUTPUT_PATTERNS)
+                 and os.path.isfile(os.path.join(path, e))))
+    if unknown:
+        shown = ", ".join(unknown[:5]) + (", ..." if len(unknown) > 5 else "")
+        return f"it contains entries that Parsnp does not write ({shown})"
+    is_run = ({"config", "log"} <= set(entries)
+              or any(e in entries for e in ("parsnp.xmfa", "parsnp.ggr", "parsnpAligner.log", "parsnpAligner.ini")))
+    if not is_run:
+        return "it does not have the layout of a Parsnp output directory"
+    return None
+
+
+def looks_like_parsnp_output(path):
+    return overwrite_refusal(path) is None
+
+
+def create_output_directory(output_dir, overwrite=False, input_paths=()):
     '''
     Function to make the output directory and the 'tmp' subdirectory based on the command-line arguments.
 
@@ -872,6 +965,15 @@ def create_output_directory(output_dir, overwrite=False):
 
     if os.path.exists(output_dir):
         if overwrite:
+            # --fo deletes the whole directory, so only do that to something that is empty or was
+            # written by parsnp; "-o ~/data --fo" must not wipe the user's files.
+            refusal = overwrite_refusal(output_dir, input_paths)
+            if refusal:
+                logger.critical(
+                    f"Refusing to overwrite {output_dir}: {refusal}. --force-overwrite only deletes an empty "
+                    "directory or the output of a previous Parsnp run. Remove it yourself or choose another "
+                    "output directory.")
+                sys.exit(1)
             logger.warning(f"Output directory {output_dir} exists, all results will be overwritten")
             shutil.rmtree(output_dir)
         else:
@@ -1417,14 +1519,21 @@ if __name__ == "__main__":
     ref_seqs = {}
 
     logger.setLevel(logging_level)
+    check_ineffective_options(args)
     for handler in logger.handlers:
         handler.setLevel(logging_level)
 
     # 2) Check for dependencies
     check_for_dependencies(recomb_filter, use_fasttree)
 
+    if mumi_only and not use_parsnp_mumi:
+        logger.critical("-M/--mumi_only reports MUMi distances and cannot be combined with --use-ani/--use-mash")
+        sys.exit(1)
+
     # 3) Create output dir
-    outputDir = create_output_directory(outputDir, args.force_overwrite)
+    outputDir = create_output_directory(
+        outputDir, args.force_overwrite,
+        input_paths=[p for p in [ref, query] + list(input_files or []) + list(args.genbank or []) if p and p != "!"])
 
     # 4) Process all input files:
     #   -- 'input_files' here is args.sequences
@@ -1588,8 +1697,8 @@ SETTINGS:
     mumi_dict = {}
     finalfiles = []
     auto_ref = ""
-    if not curated and not args.skip_ani_filter:
-        logger.info("Filtering genomes...")
+    if mumi_only or (not curated and not args.skip_ani_filter):
+        logger.info("Computing MUMi distances..." if mumi_only else "Filtering genomes...")
         if use_parsnp_mumi:
             if not inifile_exists:
                 command = f"{shlex.quote(PARSNP_DIR + '/bin/parsnp_core')} {shlex.quote(outputDir + '/config/all_mumi.ini')}"
@@ -1639,20 +1748,24 @@ SETTINGS:
                 stdv = numpy.std(dvals)
                 hpv = minv + (3*stdv)
 
+            if mumi_only:
+                # Report every genome, recruited or not, with its file name (all.mumi has only indices)
+                mumi_f.write("#file,mumi_distance,recruited\n")
+                for idx in sorted(mumi_dict.keys()):
+                    recruited = mumi_dict[idx] < float(mumidistance) and not (fastmum and mumi_dict[idx] > hpv)
+                    mumi_f.write(f"{os.path.abspath(fnafiles[idx])},{mumi_dict[idx]:f},{'yes' if recruited or curated else 'no'}\n")
+                mumi_f.close()
+                logger.info(f"MUMi distances written to {os.path.join(outputDir, 'config', 'recruited_genomes.lst')}")
+                sys.exit(0)
+
             for idx in mumi_dict.keys():
                 if mumi_dict[idx] < (float(mumidistance)):
                     if fastmum and mumi_dict[idx] > hpv:
                         continue
                     #TODO if 1, why is this?
                     if 1 or auto_ref != fnafiles[idx]:
-                        if mumi_only:
-                            mumi_f.write(os.path.abspath(fnafiles[idx])+",%f"%(mumi_dict[idx])+"\n")
                         finalfiles.append(fnafiles[idx])
                         allfiles.append(fnafiles[idx])
-            if mumi_only:
-                mumi_f.close()
-                exit(0)
-
         else:
             try:
                 tmp_dir = f"{outputDir}/tmp"
@@ -1735,6 +1848,7 @@ SETTINGS:
     finalfiles = sorted(finalfiles)
     random_seeded.shuffle(finalfiles)
     totseqs = len(finalfiles) + 1 # Add one to include reference
+    dropped_genomes = set() # genomes lost because their partition failed
 
     if totseqs < 4 and not args.skip_phylogeny:
         logger.warning(f"Only {totseqs} sequences in alignment; RAxML requires at least 4. Skipping phylogeny construction.\n")
@@ -1790,6 +1904,9 @@ SETTINGS:
 
     else:
         import partition 
+        if args.unaligned:
+            logger.warning("-u/--unaligned has no effect on a partitioned run: parsnp.unalign will not be "
+                           "written. Use --no-partition to get it.")
         full_partitions = len(finalfiles) // args.min_partition_size
         effective_partition_size = len(finalfiles) // full_partitions
         logger.info(f"Setting the partition size to {effective_partition_size}")
@@ -1823,6 +1940,10 @@ SETTINGS:
         logger.info("Running partitions...")
         logger.debug(f"Number of concurrent partitions is capped at {concurrent_partition_count}, with {threads_per_partition} threads for each partition.")
         good_chunks = set(chunk_labels)
+        filter_hint = (
+            "Rerun without -c so divergent genomes are filtered out, or filter with --use-ani / --use-mash."
+            if curated else
+            "Remove the divergent genomes, or filter more strictly with --use-ani / --use-mash.")
         with Pool(concurrent_partition_count) as pool:
             return_codes = tqdm(
                 pool.imap(run_parsnp_aligner, chunk_output_dirs, chunksize=1), 
@@ -1831,14 +1952,46 @@ SETTINGS:
                 mininterval=MIN_TQDM_INTERVAL)
             for cl, rc in zip(chunk_labels, return_codes):
                 if rc != 0:
-                    logger.error(f"Partition {cl} failed...")
                     good_chunks.remove(cl)
-            
+                    plist = f"{partition_list_dir}/{partition.CHUNK_PREFIX}-{cl}.txt"
+                    with open(plist) as plist_f:
+                        partition_genomes = [line.strip() for line in plist_f if line.strip()]
+                    n_dropped = len(partition_genomes)
+                    dropped_genomes.update(partition_genomes)
+                    logger.error(
+                        f"Partition {cl} failed: none of its {n_dropped} genomes will be in the output. "
+                        f"Genomes are listed in {plist}; aligner log in "
+                        f"{partition_output_dir}/{partition.CHUNK_PREFIX}-{cl}-out/log/")
+
+        failed_chunks = sorted(set(chunk_labels) - good_chunks)
         chunk_labels = sorted(list(good_chunks))
+        if len(chunk_labels) == 0:
+            logger.critical(
+                f"All {len(failed_chunks)} partitions failed, so there is nothing to merge. The errors above "
+                f"give the reason for each. If they report that no multi-MUMs are shared: {filter_hint}")
+            sys.exit(1)
+        if len(failed_chunks) > 0:
+            logger.warning(
+                f"{len(failed_chunks)} of {len(failed_chunks) + len(chunk_labels)} partitions failed. "
+                f"Continuing with the remaining partitions; the {len(dropped_genomes)} genomes of failed "
+                "partitions are MISSING from all outputs.")
+            # Keep the bookkeeping in step with what is actually in the alignment.
+            finalfiles = [f for f in finalfiles if f not in dropped_genomes]
+            totseqs = len(finalfiles) + 1
+            if totseqs < 4 and not args.skip_phylogeny:
+                logger.warning(f"Only {totseqs} sequences are left in the alignment; RAxML requires at least 4. Skipping phylogeny construction.\n")
+                args.skip_phylogeny = True
 
         logger.info("Computing intersection of all partition LCBs...")
         chunk_to_intvervaldict = partition.get_chunked_intervals(partition_output_dir, chunk_labels)
         intersected_interval_dict = partition.get_intersected_intervals(chunk_to_intvervaldict)
+        if sum(len(v) for v in intersected_interval_dict.values()) == 0:
+            logger.critical(
+                "No reference position is aligned in every partition, so the core genome is empty and no "
+                "SNPs/tree can be produced. See the per-partition coverage above: partitions with unusually "
+                "low coverage contain the genome(s) responsible (listed in "
+                f"{partition_list_dir}/). {filter_hint}")
+            sys.exit(1)
         
         logger.info("Trimming partitioned XMFAs back to intersected intervals...")
         num_clusters = partition.trim_xmfas(partition_output_dir, chunk_labels, intersected_interval_dict, args.threads)
@@ -2044,13 +2197,33 @@ SETTINGS:
                 vcf_fixed.write(fix_vcf_filter_separator(vcf_line))
 
     if not args.skip_phylogeny:
+        mblocks_path = os.path.join(outputDir, "parsnp.snps.mblocks")
+        # one pass, keeping only the counts: this alignment has a row per genome
+        mblocks_count, mblocks_min_len, mblocks_max_len = 0, 0, 0
+        if os.path.exists(mblocks_path):
+            for seq in SeqIO.parse(mblocks_path, "fasta"):
+                mblocks_min_len = len(seq) if mblocks_count == 0 else min(mblocks_min_len, len(seq))
+                mblocks_max_len = max(mblocks_max_len, len(seq))
+                mblocks_count += 1
+        if mblocks_count == 0:
+            # No records at all: harvesttools did not write the SNP alignment.
+            logger.critical(
+                f"{mblocks_path} is missing or has no sequences, so no phylogeny can be built. harvesttools "
+                f"failed to write/read parsnp.ggr (check {outputDir}/log/harvest-mblocks.err, free disk "
+                "space, and that parsnp.xmfa has LCBs).")
+            sys.exit(1)
+        if mblocks_max_len == 0:
+            # Records but no columns: the genomes are identical over the core, or every SNP was filtered.
+            logger.warning(
+                "The core alignment contains no unfiltered SNPs, so there is nothing to build a phylogeny "
+                "from. Skipping phylogeny construction; parsnp.tree will not be written.")
+            args.skip_phylogeny = True
+
+    if not args.skip_phylogeny:
         logger.info("Reconstructing core genome phylogeny...")
-        mblocks_seqs = SeqIO.parse(os.path.join(outputDir, "parsnp.snps.mblocks"), "fasta")
-        for seq in mblocks_seqs:
-            if len(seq) < 6:
-                logger.warning("Not enough SNPs to use RaxML. Attempting to use FastTree instead...")
-                use_fasttree = True
-                break
+        if mblocks_min_len < 6:
+            logger.warning("Not enough SNPs to use RaxML. Attempting to use FastTree instead...")
+            use_fasttree = True
         if not use_fasttree:
             with TemporaryDirectory() as raxml_output_dir:
                 raxml_input, raxml_names = raxml_safe_alignment(outputDir+os.sep+"parsnp.snps.mblocks", raxml_output_dir)
@@ -2138,6 +2311,10 @@ SETTINGS:
 
     filepres = 0
     logger.info("Parsnp finished! All output available in %s"%(outputDir))
+    if len(dropped_genomes) > 0:
+        logger.warning(
+            f"{len(dropped_genomes)} input genomes are MISSING from the output because their partitions "
+            f"failed (see the 'Partition ... failed' errors above and {outputDir}/partition/input-lists/).")
     logger.debug("Validating output directory contents")
     if args.skip_phylogeny or os.path.exists("%sparsnp.tree"%(outputDir+os.sep)) and os.path.getsize("%sparsnp.tree"%(outputDir+os.sep)) > 0:
         filepres+=1
