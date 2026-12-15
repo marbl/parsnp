@@ -1684,7 +1684,7 @@ void Aligner::setMums1(TRegion r1, vector<TMum>& mums, bool anchors = true, bool
         
         for (int i = 0; i < int(rs[0].len_region); i++)
         {
-            Pair[i].UP = Pair[i].EP = Master[i].UP = 0;
+            Pair[i].UP = Pair[i].EP = Master[i].UP = MasterRC[i].UP = 0;
             PairRC[i].UP = PairRC[i].EP = 0;
             Master[i].EP = rs[0].len_region;
             MasterRC[i].EP = rs[0].len_region;
@@ -2109,7 +2109,7 @@ void Aligner::setMumi(TRegion r1, vector<TMum>& mums, bool anchors = true, bool 
                 
                 for (int ix = 0; ix < int(rs[0].len_region); ix++)
                 {
-                    Pair[ix].UP = Pair[ix].EP = Master[ix].UP = 0;
+                    Pair[ix].UP = Pair[ix].EP = Master[ix].UP = MasterRC[ix].UP = 0;
                     PairRC[ix].UP = PairRC[ix].EP = 0;
                     Master[ix].EP = rs[0].len_region;
                     MasterRC[ix].EP = rs[0].len_region;
