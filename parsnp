@@ -1162,6 +1162,14 @@ def write_reference_copy(src, dst, sort_by_length=True):
     """
     with open(src, 'r') as ff:
         records = list(readfa(ff))
+    seen = set()
+    for hdr, _ in records:
+        if hdr in seen:
+            logger.critical(
+                f"The reference {src} has more than one sequence named '{hdr}'. Sequence names (the "
+                "header up to the first space) must be unique; rename the duplicates.")
+            sys.exit(1)
+        seen.add(hdr)
     if sort_by_length:
         records.sort(key=lambda kv: -len(kv[1]))   # stable: equal lengths keep the file's order
     with open(dst, 'w') as ffo:
