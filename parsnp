@@ -564,6 +564,10 @@ def parse_args():
         help = "Require a MUM to be unique only within each strand, as in earlier versions. "
                "By default a MUM must be unique across both strands of the reference and of each genome")
     MUM_search_args.add_argument(
+        "--sensitive",
+        action = "store_true",
+        help = "Experimental. Also search between the anchors in genomes that match on the reverse strand. Aligns more sequence, in particular in divergent or rearranged genomes")
+    MUM_search_args.add_argument(
         "-C",
         "--max-cluster-d",
         "--clusterD",
@@ -1378,6 +1382,7 @@ def write_inifile_1(args, ref, aligner, recomb_filter, output_dir, fastmum, refl
     inifiled = inifiled.replace("$REF", ref)
     inifiled = inifiled.replace("$EXTEND", "%d" % (args.extend))
     inifiled = inifiled.replace("$UNIQUEPERSTRAND", "%d" % (args.mum_unique_per_strand))
+    inifiled = inifiled.replace("$SENSITIVE", "%d" % (args.sensitive))
     inifiled = inifiled.replace("$ANCHORS", str(args.min_anchor_length))
     inifiled = inifiled.replace("$MUMS", str(args.mum_length))
     inifiled = inifiled.replace("$MINCLUSTER", str(args.min_cluster_size))

@@ -17,6 +17,8 @@ public:
   long slength, llength;
 
   vector<long> start,end, length;
+  // strand of each genome in the match that bounds the region (1 forward, 0 reverse); empty if not known
+  vector<int> strand;
   TRegion();
   TRegion  ( vector<long>& , vector<long>&) ;
   int  getId       ( void          );
