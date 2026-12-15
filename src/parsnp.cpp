@@ -2103,7 +2103,7 @@ void Aligner::setMumi(TRegion r1, vector<TMum>& mums, bool anchors = true, bool 
 #pragma omp for schedule(dynamic) //static, 1)
             for (iix = 0; iix < this->n-1; iix++)
             {
-                map<int, int> amums;
+                vector<char> amums(rs[0].len_region, 0); // reference positions covered by a match
                 
                 
                 
@@ -2125,7 +2125,6 @@ void Aligner::setMumi(TRegion r1, vector<TMum>& mums, bool anchors = true, bool 
                     SPF[0].forward[j] = (char)1;
                     SPR[0].forward[j] = (char)0;
                     tempMSP[j] = 0;
-                    amums[j] = 0;
                 }
                 
                 for (int ix = 0; ix < int(rs[0].len_region); ix++)
@@ -2176,7 +2175,8 @@ void Aligner::setMumi(TRegion r1, vector<TMum>& mums, bool anchors = true, bool 
                         {
                             while (ii < M_LON1)
                             {
-                                amums[k+ii] = 1;
+                                if (size_t(k+ii) < amums.size())
+                                    amums[k+ii] = 1;
                                 ii++;
                             }
                         }
@@ -2186,11 +2186,10 @@ void Aligner::setMumi(TRegion r1, vector<TMum>& mums, bool anchors = true, bool 
                         }
                     }
                 }
-                std::map<int,int>::iterator ip;
                 total_M_LON = 0;
-                for (ip = amums.begin(); ip != amums.end(); ++ip)
+                for (size_t ip = 0; ip < amums.size(); ++ip)
                 {
-                    total_M_LON += ip->second;
+                    total_M_LON += amums[ip];
                 }
                 
                 float avg_region_len = float(rs[0].len_region+rs[iix+1].len_region)/2.0;
