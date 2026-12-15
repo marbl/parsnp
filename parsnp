@@ -1152,6 +1152,25 @@ def make_genome_and_reference_output_strings(ref, genbank_files):
     return sortem, ref_string, genome_string, ref
 
 
+def write_reference_copy(src, dst, sort_by_length=True):
+    """
+    Write the reference parsnp_core and harvesttools work on: the contigs of `src` in upper case, the
+    longest first unless sort_by_length is False. Returns the contig lengths in the order written.
+
+    Upper case: harvesttools compares the reference file with the alignment case-sensitively, so a
+    soft-masked (lower-case) reference base was reported as a variant of the reference itself.
+    """
+    with open(src, 'r') as ff:
+        records = list(readfa(ff))
+    if sort_by_length:
+        records.sort(key=lambda kv: -len(kv[1]))   # stable: equal lengths keep the file's order
+    with open(dst, 'w') as ffo:
+        for hdr, seq in records:
+            ffo.write(f">{hdr}\n")
+            ffo.write(f"{seq.upper()}\n")
+    return [len(seq) for _, seq in records]
+
+
 def readfa(fp):
     """
     Fasta parser taken from readfq
@@ -1661,14 +1680,8 @@ SETTINGS:
 
     #sort reference by largest replicon to smallest
     if sortem and os.path.exists(ref) and not autopick_ref:
-        with open(ref, 'r') as ff:
-            seq_dict = {hdr: seq for hdr, seq in readfa(ff)}
-        seqs_sorted_by_len = sorted(seq_dict.items(), key=lambda kv: -len(kv[1]))
         new_ref = os.path.join(outputDir, os.path.basename(ref)+".ref")
-        with open(new_ref, 'w') as ffo:
-            for hdr, seq in seqs_sorted_by_len:
-                ffo.write(f">{hdr}\n")
-                ffo.write(f"{seq}\n")
+        write_reference_copy(ref, new_ref)
         ref = new_ref
     elif not autopick_ref:
         ref = genbank_ref
@@ -1832,17 +1845,9 @@ SETTINGS:
     # More stuff to autopick the reference if needed:
     orig_auto_ref = auto_ref
     if os.path.exists(auto_ref) and autopick_ref:
-        seq_dict = {}
-        seq_len = {}
-        with open(auto_ref, 'r') as ff:
-            seq_dict = {hdr: seq for hdr, seq in readfa(ff)}
-
-        seqs_sorted_by_len = sorted(seq_dict.items(), key=lambda kv: -len(kv[1]))
+        picked_ref = auto_ref
         auto_ref = os.path.join(outputDir, os.path.basename(auto_ref)+".ref")
-        with open(auto_ref, 'w') as ffo:
-            for hdr, seq in seqs_sorted_by_len:
-                ffo.write(f">{hdr}\n")
-                ffo.write(f"{seq}\n")
+        write_reference_copy(picked_ref, auto_ref)
         ref = auto_ref
 
     finalfiles = sorted(finalfiles)
