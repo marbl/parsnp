@@ -1681,7 +1681,22 @@ SETTINGS:
     #sort reference by largest replicon to smallest
     if sortem and os.path.exists(ref) and not autopick_ref:
         new_ref = os.path.join(outputDir, os.path.basename(ref)+".ref")
-        write_reference_copy(ref, new_ref)
+        if len(genbank_ref) != 0:
+            # -r together with -g: harvesttools takes the reference from the GenBank file(s), so the
+            # alignment has to be on the same contigs in the same order. Sorting them by length here
+            # put every position of a multi-contig reference on the wrong contig.
+            ref_lens = write_reference_copy(ref, new_ref, sort_by_length=False)
+            with open(genbank_ref, 'r') as ff:
+                genbank_lens = [len(seq) for hdr, seq in readfa(ff)]
+            if ref_lens != genbank_lens:
+                logger.critical(
+                    f"The reference FASTA (-r, {len(ref_lens)} sequence(s)) and the GenBank file(s) (-g, "
+                    f"{len(genbank_lens)} record(s)) do not hold the same sequences in the same order, so "
+                    "annotations and variant positions would be wrong. Give -g alone to use the GenBank "
+                    "sequence as the reference, or -r alone.")
+                sys.exit(1)
+        else:
+            write_reference_copy(ref, new_ref)
         ref = new_ref
     elif not autopick_ref:
         ref = genbank_ref
