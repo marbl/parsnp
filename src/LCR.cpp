@@ -36,9 +36,6 @@ TRegion::TRegion( vector<long>& start, vector<long>& end)
   this->llength = llength;
 }
 
-TRegion::~TRegion()
-{}
-
 int operator<( const TRegion &r1, const TRegion &r2)
 {
   return  r1.start.at(0) < r2.start.at(0);

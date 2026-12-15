@@ -192,10 +192,19 @@ bool Aligner::doWork(void)
  
     ppmumcount = 0;
 
-    while ( ! this->regions.empty() )
+    // The queue is read through a head index: erasing its first element and re-sorting all of it on
+    // every pass copied every remaining region (three vectors of n entries each) each time.
+    size_t head = 0;
+    while ( head < this->regions.size() )
     {
-        currRegion = this->regions.front();
-        this->regions.erase(this->regions.begin());
+        currRegion = this->regions[head];
+        head++;
+        if ( head >= 4096 )
+        {
+            // drop the regions already processed
+            this->regions.erase(this->regions.begin(), this->regions.begin()+head);
+            head = 0;
+        }
         mums.clear();
         
         this->setMums1(currRegion, mums, false, false);
@@ -291,13 +300,13 @@ bool Aligner::doWork(void)
         }
         // }}}
         
-        if ( !(this->regions.empty()) )
-            sort ( this->regions.begin(), this->regions.end() );
+        if ( head < this->regions.size() )
+            sort ( this->regions.begin()+head, this->regions.end() );
         
         ulong rsize = this->regions.size();
-        if ( rsize )
+        if ( rsize > head )
         {
-            for ( ulong mregion = 0; mregion < rsize-1; mregion++)
+            for ( ulong mregion = head; mregion < rsize-1; mregion++)
             {
                 if( this->regions.at(mregion) == this->regions.at(mregion+1))
                 {
@@ -309,6 +318,7 @@ bool Aligner::doWork(void)
         }
         
     }
+    this->regions.clear();
     
     // }}}
     
