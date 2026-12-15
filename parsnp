@@ -696,6 +696,55 @@ def parse_args():
 ####################################################################################################
 #print("-g = <bool>: auto-launch (g)ingr? (default = NO)"
 
+RAXML_ILLEGAL_IN_NAMES = re.compile(r"[\s:,();\[\]']")
+
+
+def raxml_safe_alignment(alignment, tmp_dir):
+    """RAxML refuses a sequence name with whitespace or one of : , ( ) ; [ ] ' in it, and the names are
+    the genome file names. Returns (alignment to give RAxML, names): the alignment itself and {} if all
+    its names are fine, otherwise a copy in tmp_dir with placeholder names and {placeholder: name}."""
+    with open(alignment) as fh:
+        lines = fh.readlines()
+    if not any(l.startswith(">") and RAXML_ILLEGAL_IN_NAMES.search(l[1:].rstrip("\r\n")) for l in lines):
+        return alignment, {}
+    names = {}
+    safe = os.path.join(tmp_dir, "renamed.mblocks")
+    with open(safe, "w") as fh:
+        for l in lines:
+            if l.startswith(">"):
+                placeholder = f"parsnpTaxon{len(names) + 1}x"
+                names[placeholder] = l[1:].rstrip("\r\n")
+                l = f">{placeholder}\n"
+            fh.write(l)
+    return safe, names
+
+
+def restore_tree_names(tree_file, names):
+    """Put the names replaced by raxml_safe_alignment back into a Newick tree, quoted as Newick requires
+    for names with such characters."""
+    if not names:
+        return
+    with open(tree_file) as fh:
+        newick = fh.read()
+    newick = re.sub(r"parsnpTaxon\d+x", lambda m: "'" + names[m.group(0)].replace("'", "''") + "'", newick)
+    with open(tree_file, "w") as fh:
+        fh.write(newick)
+
+
+def unix_line_endings_copy(path, tmp_dir, n=0):
+    """The path of a file harvesttools can read as GenBank: `path` itself, or a copy of it without
+    carriage returns in tmp_dir if it has any. harvesttools never returns from a GenBank file with
+    Windows line endings."""
+    with open(path, "rb") as fh:
+        data = fh.read()
+    if b"\r" not in data:
+        return path
+    copy = os.path.join(tmp_dir, f"{n}.{os.path.basename(path)}.lf")
+    with open(copy, "wb") as fh:
+        fh.write(data.replace(b"\r\n", b"\n").replace(b"\r", b"\n"))
+    return copy
+
+
 def parse_genbank_files(cmd_args, output_dir):
     '''
     Single method to do the genbank file parsing from the main control flow.
@@ -721,7 +770,7 @@ def parse_genbank_files(cmd_args, output_dir):
     genbank_files_processed = []
     for genbank_f in genbank_files:
         if os.path.isdir(genbank_f):
-            for f in os.listdir(genbank_f):
+            for f in sorted(os.listdir(genbank_f)):   # sorted: the reference must not depend on the file system
                 f = os.path.join(genbank_f, f)
                 if os.path.isfile(f):
                     genbank_files_processed.append(f)
@@ -735,52 +784,36 @@ def parse_genbank_files(cmd_args, output_dir):
     if len(genbank_files) == 0:
         logger.critical("No valid genbank files provided...")
         sys.exit(1)
-    ctcmd = "cat "
-    first = True
-    # genbank_ref = ""
-
-    # 3) Todd's original .gb file parser. Should probably be replaced by the biopython parser at some point.
-    for genbank_file in genbank_files:
-        if len(genbank_file) <= 1:
-            continue
-        ctcmd += genbank_file + " "
-        genbank_ref = os.path.join(output_dir, "tmp", os.path.basename(genbank_file) + ".fna")
-        try:
-            # parse out reference, starts at ORIGIN ends at //, remove numbers,
-            rf = open(genbank_file, 'r')
-            genbank_ref_d = open(genbank_ref, "a+")
-            while True:
-                giline = rf.readline()
-                if "VERSION" and "GI" in giline:
-                    break
-                elif giline == None or giline == "":
-                    logger.critical("Genbank file %s malformatted \n" % (genbank_file))
+    # 3) Parse every record of every GenBank file with Biopython and write one reference FASTA.
+    #    (The previous hand-rolled parser required a legacy "GI:" line, kept only the first record of a
+    #    file and only the last file of a list.)
+    genbank_ref = os.path.join(output_dir, "tmp", os.path.basename(genbank_files[0]) + ".fna")
+    n_records = 0
+    with open(genbank_ref, 'w') as genbank_ref_d:
+        for genbank_file in genbank_files:
+            try:
+                records = list(SeqIO.parse(genbank_file, "genbank"))
+            except Exception as e:
+                logger.critical(f"Genbank file {genbank_file} malformatted: {e}")
+                sys.exit(1)
+            if len(records) == 0:
+                logger.critical(f"Genbank file {genbank_file} malformatted: no LOCUS records found")
+                sys.exit(1)
+            for record in records:
+                try:
+                    seq = str(record.seq).upper()
+                except Exception:
+                    seq = ""
+                if len(seq) < 10 or set(seq) <= set("N"):
+                    logger.critical(
+                        f"Genbank record {record.id} in {genbank_file} contains no sequence data. "
+                        "Download the file with full sequence (e.g. 'GenBank (full)' / .gbff), not a CONTIG/master record.")
                     sys.exit(1)
-            if len(giline) <= 2:
-                logger.critical("Genbank file %s malformatted \n" % (genbank_file))
-                sys.exit(1)
-            genbank_ref_d.write(">gi|" + giline.split("GI:")[-1])
-            first = False
-            ntdata = False
-            data = ""
-            for line in rf:
-                if ntdata:
-                    if "//" in line:
-                        ntdata = False
-                        break
-                    data += line[9:].replace(" ", "")
-                if "ORIGIN" in line:
-                    ntdata = True
-
-            rf.close()
-            if len(data) < 10:
-                logger.critical("Genbank file %s contains no sequence data\n" % (genbank_file))
-                sys.exit(1)
-            genbank_ref_d.write(data.upper())
-            genbank_ref_d.close()
-        except IOError as e:
-            logger.critical("Genbank file %s not found\n" % (genbank_file))
-            sys.exit(1)
+                genbank_ref_d.write(f">{record.id}\n")
+                for i in range(0, len(seq), 80):
+                    genbank_ref_d.write(seq[i:i+80] + "\n")
+                n_records += 1
+    logger.info(f"Parsed {n_records} sequence record(s) from {len(genbank_files)} GenBank file(s)")
 
     return genbank_ref, genbank_files
 
@@ -889,7 +922,7 @@ def process_input_files(cmd_args, input_files):
     for input_f in input_files:
         # if it is a folder, add all the files in it to the list...
         if os.path.isdir(input_f):
-            for f in os.listdir(input_f):
+            for f in sorted(os.listdir(input_f)):  # listdir order is filesystem-dependent
                 f = os.path.join(input_f, f)
                 if os.path.isfile(f):
                     input_files_processed.append(f)
@@ -901,7 +934,7 @@ def process_input_files(cmd_args, input_files):
                     for line in seq_list:
                         input_f = line.strip()
                         if os.path.isdir(input_f):
-                            for f in os.listdir(input_f):
+                            for f in sorted(os.listdir(input_f)):  # listdir order is filesystem-dependent
                                 f = os.path.join(input_f, f)
                                 if os.path.isfile(f):
                                     input_files_processed.append(f)
@@ -1026,26 +1059,64 @@ def readfa(fp):
         if not last: # the first record or a record following a fastq
             for l in fp: # search for the start of the next record
                 if l[0] == '>': # fasta header line
-                    last = l[:-1] # save this line
+                    last = l.rstrip("\r\n") # save this line
                     break
         if not last: break
         name, seqs, last = last[1:].partition(" ")[0], [], None
         for l in fp: # read the sequence
             if l[0] in '>':
-                last = l[:-1]
+                last = l.rstrip("\r\n")
                 break
-            seqs.append(l[:-1])
+            # not l[:-1]: the last line of a file need not end in a newline, and that dropped a base
+            seqs.append(l.rstrip("\r\n"))
 
         yield name, ''.join(seqs) # yield a fasta record
         if not last: break
 
+def looks_like_fasta(path):
+    """
+    Cheap sniff test so that stray files in a -d directory (.DS_Store, .gz, .gbk, indexes, ...) are
+    reported and skipped instead of crashing the run with a UnicodeDecodeError.
+    Returns (ok, reason).
+    """
+    try:
+        with open(path, 'rb') as fh:
+            head = fh.read(4096)
+    except OSError as e:
+        return False, f"cannot be read ({e.strerror})"
+    if head[:2] == b"\x1f\x8b":
+        return False, "is gzip-compressed (Parsnp needs uncompressed FASTA; run `gunzip -k` first)"
+    stripped = head.lstrip()
+    if len(stripped) == 0:
+        return False, "is empty"
+    if not stripped.startswith(b">"):
+        return False, "does not start with a FASTA header ('>')"
+    if b"\x00" in head:
+        return False, "contains binary data"
+    try:
+        head.decode("utf-8")
+    except UnicodeDecodeError as e:
+        # A multi-byte character cut off by the 4096-byte read is fine; anything else is not text.
+        if len(head) < 4096 or e.start < len(head) - 3:
+            return False, "is not UTF-8 text"
+    return True, ""
+
+
 def check_ref_genome_aligned(ref):
     reflen = 0
-    with open(ref, 'r') as ff:
-        for hdr, seq in readfa(ff):
-            if '-' in seq:
-                logger.warning(f"Reference genome sequence {hdr} in {ref} has '-' in the sequence!")
-            reflen += len(seq)
+    ok, reason = looks_like_fasta(ref)
+    if not ok:
+        logger.critical(f"The reference {ref} cannot be used: it {reason}.")
+        sys.exit(1)
+    try:
+        with open(ref, 'r') as ff:
+            for hdr, seq in readfa(ff):
+                if '-' in seq:
+                    logger.warning(f"Reference genome sequence {hdr} in {ref} has '-' in the sequence!")
+                reflen += len(seq)
+    except UnicodeDecodeError:
+        logger.critical(f"The reference {ref} cannot be used: it is not UTF-8 text.")
+        sys.exit(1)
 
     return reflen
 
@@ -1068,6 +1139,11 @@ def parse_input_files(input_files, curated, validate_input):
     fnafiles = []
     fname_to_info = defaultdict(list)
     for input_file in input_files[:]:
+        ok, reason = looks_like_fasta(input_file)
+        if not ok:
+            input_files.remove(input_file)
+            logger.error(f"Skipping {input_file}: it {reason}.")
+            continue
         # If biopython cannot parse the input as a fasta, kick it out of the list and move on:
         if validate_input:
             try:
@@ -1084,8 +1160,14 @@ def parse_input_files(input_files, curated, validate_input):
         # Old version of the parser:
         with open(input_file, 'r') as ff:
             concat_seq = ""
-            for hdr, seq in readfa(ff):
-                concat_seq += seq
+            try:
+                for hdr, seq in readfa(ff):
+                    concat_seq += seq
+            except UnicodeDecodeError:
+                # past the part looks_like_fasta() sniffed
+                input_files.remove(input_file)
+                logger.error(f"Skipping {input_file}: it is not UTF-8 text.")
+                continue
 
             seqlen = len(concat_seq)
             if '-' in concat_seq:
@@ -1244,7 +1326,7 @@ def run_parsnp_aligner(outputDir):
     if not os.path.exists(inifile):
         logger.error("ini file %s does not exist!\n"%(inifile))
         sys.exit(1)
-    command = "%s/bin/parsnp_core %s"%(PARSNP_DIR,inifile)
+    command = "%s %s"%(shlex.quote(f"{PARSNP_DIR}/bin/parsnp_core"), shlex.quote(inifile))
     # with open(f"{outputDir}/parsnpAligner.out", 'w') as stdout_f, open(f"{outputDir}/parsnpAligner.err", 'w') as stderr_f:
         # rc = run_command(command, ignorerc=1, stdout=stdout_f, stderr=stderr_f, prepend_time=True)
     rc = run_logged_command(command=command, ignorerc=1, label="parsnp-aligner", outputDir=outputDir)
@@ -1337,6 +1419,16 @@ if __name__ == "__main__":
     # 4) Process all input files:
     #   -- 'input_files' here is args.sequences
     input_files = process_input_files(args, input_files)
+    if query and os.path.exists(query):
+        # The query is aligned as itself: do not align it a second time as one of the genomes, and do
+        # not let another genome carry its name (sequence names must be unique for the tree).
+        input_files = [f for f in input_files if not os.path.samefile(f, query)]
+        clash = [f for f in input_files if os.path.basename(f) == os.path.basename(query)]
+        if clash:
+            logger.critical(
+                f"The query {query} and the genome {clash[0]} have the same file name. "
+                "Rename one of them: file names identify the genomes in the output.")
+            sys.exit(1)
     input_file_counter = Counter(Path(p).stem for p in input_files)
     if len(input_file_counter) < len(input_files):
         logger.critical("Multiple files have the same file stem, i.e. path1/genomic.fna and path2/genomic.fna. Please ensure unique filenames.")
@@ -1353,6 +1445,12 @@ done;
         exit(1)
 
     # Parse reference if necessary
+    for path, what in ((ref, "reference"), (query, "query")):
+        if path and path != "!" and os.path.isfile(path):
+            ok, reason = looks_like_fasta(path)
+            if not ok:
+                logger.critical(f"The {what} {path} cannot be used: it {reason}.")
+                sys.exit(1)
     multifasta, ref_seqs = parse_reference_file(ref)
 
     # 5) Validate genbank files
@@ -1373,6 +1471,13 @@ done;
         logger.warning("No reference genome specified, going to autopick from input as closest to %s\n"%(query))
         autopick_ref = True
         ref = query
+        if curated or args.skip_ani_filter or not use_parsnp_mumi:
+            # the pick is made from the MUMi distances to the query, which these modes never compute
+            logger.critical(
+                "Picking the reference automatically (-q without -r) uses the MUMi filter and cannot be "
+                "combined with -c/--curated, --skip-ani-filter, --use-ani or --use-mash. Give a reference "
+                "with -r, or drop that option.")
+            sys.exit(1)
 
     logger.info("""
 {}
@@ -1417,7 +1522,12 @@ SETTINGS:
     reflen = 0
 
     if ref == "!":
-        ref = random_seeded.choice(input_files)
+        # sorted(): the pick must not depend on the order files were listed or given in
+        candidates = sorted(f for f in input_files if looks_like_fasta(f)[0])
+        if not candidates:
+            logger.critical("-r ! needs at least one FASTA file among the inputs to pick a reference from.")
+            sys.exit(1)
+        ref = random_seeded.choice(candidates)
 
     # Check if reference genome is aligned
     reflen = check_ref_genome_aligned(ref)
@@ -1439,7 +1549,7 @@ SETTINGS:
                 ffo.write(f">{hdr}\n")
                 ffo.write(f"{seq}\n")
         ref = new_ref
-    else:
+    elif not autopick_ref:
         ref = genbank_ref
 
     # TODO stray comment: remove any query sequences 30% diff in length
@@ -1470,10 +1580,10 @@ SETTINGS:
         logger.info("Filtering genomes...")
         if use_parsnp_mumi:
             if not inifile_exists:
-                command = f"{PARSNP_DIR}/bin/parsnp_core {outputDir}/config/all_mumi.ini"
+                command = f"{shlex.quote(PARSNP_DIR + '/bin/parsnp_core')} {shlex.quote(outputDir + '/config/all_mumi.ini')}"
             else:
                 # TODO why are we editing the suffix of a provided file?
-                command = f"{PARSNP_DIR}/bin/parsnp_core {inifile.replace('.ini', '_mumi.ini')}"
+                command = f"{shlex.quote(PARSNP_DIR + '/bin/parsnp_core')} {shlex.quote(inifile.replace('.ini', '_mumi.ini'))}"
             run_logged_command(command=command, outputDir=outputDir, label="parsnp-mumi")
             # Takes eeach sequence and computes its mumi distance to the reference
             try:
@@ -1544,8 +1654,8 @@ SETTINGS:
                             "mash", "dist", "-t",
                             "-d", str(max_mash_dist),
                             "-p", str(threads),
-                            ref,
-                            "-l", all_genomes_fname])
+                            shlex.quote(ref),
+                            "-l", shlex.quote(all_genomes_fname)])
                     run_logged_command(command, outputDir=outputDir, label="mash")
                     with open(f"{outputDir}/log/mash.out", 'r') as mash_stdout:
                         mash_out = list(mash_stdout.readlines())
@@ -1560,11 +1670,11 @@ SETTINGS:
                     command = " ".join([
                             "fastANI",
                             ("--rl" if randomly_selected_ref else "-r"), 
-                            (all_genomes_fname if randomly_selected_ref else ref),
-                            "--ql", all_genomes_fname,
+                            shlex.quote(all_genomes_fname if randomly_selected_ref else ref),
+                            "--ql", shlex.quote(all_genomes_fname),
                             "--fragLen", str(fraglen),
                             "-t", str(threads),
-                            "-o", os.path.join(outputDir, "fastANI.tsv")])
+                            "-o", shlex.quote(os.path.join(outputDir, "fastANI.tsv"))])
                     run_logged_command(command=command, outputDir=outputDir, label="fastANI")
                     genome_to_genomes = defaultdict(list)
                     with open(os.path.join(outputDir, "fastANI.tsv")) as results:
@@ -1604,7 +1714,7 @@ SETTINGS:
 
         seqs_sorted_by_len = sorted(seq_dict.items(), key=lambda kv: -len(kv[1]))
         auto_ref = os.path.join(outputDir, os.path.basename(auto_ref)+".ref")
-        with open(ref, 'w') as ffo:
+        with open(auto_ref, 'w') as ffo:
             for hdr, seq in seqs_sorted_by_len:
                 ffo.write(f">{hdr}\n")
                 ffo.write(f"{seq}\n")
@@ -1724,6 +1834,9 @@ SETTINGS:
 
 
     parsnp_output = f"{outputDir}/parsnp.xmfa"
+    # Every FASTA that parsnp_core aligned: the -q query is aligned as well, so it must be indexed too
+    # (otherwise xmfa_to_maf / LCB extension fail with "IndexError: list index out of range").
+    aligned_input_files = finalfiles + [ref] + ([query] if query else [])
 
     if recomb_filter:
         #print("-->Getting list of LCBs.."
@@ -1856,7 +1969,7 @@ SETTINGS:
 
         # Index input fasta files and original xmfa 
         index_to_gid, gid_to_index = ext.parse_xmfa_header(orig_parsnp_xmfa)
-        gid_to_records, gid_to_cid_to_index, gid_to_index_to_cid = ext.index_input_sequences(orig_parsnp_xmfa, finalfiles + [ref])
+        gid_to_records, gid_to_cid_to_index, gid_to_index_to_cid = ext.index_input_sequences(orig_parsnp_xmfa, aligned_input_files)
 
         # Get covered regions of xmfa file
         idpair_to_segments, cluster_to_named_segments = ext.xmfa_to_covered(orig_parsnp_xmfa, index_to_gid, gid_to_index_to_cid)
@@ -1876,32 +1989,32 @@ SETTINGS:
     # Generate MAF file
     if not args.no_maf:
         logger.debug(f"Writing MAF file to {Path(parsnp_output).with_suffix('.maf')}")
-        xmfa_to_maf(parsnp_output, Path(parsnp_output).with_suffix(".maf"), finalfiles + [ref])
+        xmfa_to_maf(parsnp_output, Path(parsnp_output).with_suffix(".maf"), aligned_input_files)
 
     #add genbank here, if present
     if len(genbank_ref) != 0:
-        rnc = f"harvesttools -q -o {outputDir}/parsnp.ggr -x {parsnp_output}"
-        for file in genbank_files:
-            rnc += " -g %s " %(file)
+        rnc = f"harvesttools -q -o {shlex.quote(outputDir + '/parsnp.ggr')} -x {shlex.quote(parsnp_output)}"
+        for n, file in enumerate(genbank_files):
+            rnc += " -g %s " %(shlex.quote(unix_line_endings_copy(file, os.path.join(outputDir, "tmp"), n)))
         command = rnc
     else:
-        command = f"harvesttools -q -o {outputDir}/parsnp.ggr -f {ref} -x {parsnp_output}"
+        command = f"harvesttools -q -o {shlex.quote(outputDir + '/parsnp.ggr')} -f {shlex.quote(ref)} -x {shlex.quote(parsnp_output)}"
 
     # Harvest seems to fail sometimes when piping to stderr/stdout...
     run_command(command)
 
     if recomb_filter:
-        command = "harvesttools -q -b %s/parsnp.rec,REC,\"PhiPack\" -o %s/parsnp.ggr -i %s/parsnp.ggr"%(outputDir,outputDir,outputDir)
+        command = "harvesttools -q -b %s,REC,\"PhiPack\" -o %s -i %s"%(shlex.quote(outputDir+"/parsnp.rec"),shlex.quote(outputDir+"/parsnp.ggr"),shlex.quote(outputDir+"/parsnp.ggr"))
         run_command(command)
 
     run_logged_command(
-        f"harvesttools -i {outputDir}/parsnp.ggr -S {outputDir}/parsnp.snps.mblocks",
+        f"harvesttools -i {shlex.quote(outputDir + '/parsnp.ggr')} -S {shlex.quote(outputDir + '/parsnp.snps.mblocks')}",
         outputDir=outputDir,
         label="harvest-mblocks")
 
     if generate_vcf:
         run_logged_command(
-            f"harvesttools -q -i {outputDir}/parsnp.ggr -V {outputDir+os.sep}parsnp.vcf", 
+            f"harvesttools -q -i {shlex.quote(outputDir + '/parsnp.ggr')} -V {shlex.quote(outputDir + os.sep + 'parsnp.vcf')}", 
             outputDir, label="harvest-vcf")
         with open(f"{outputDir}/parsnp.vcf", 'r') as vcf_orig:
             vcf_contents = vcf_orig.read()
@@ -1920,17 +2033,19 @@ SETTINGS:
                 break
         if not use_fasttree:
             with TemporaryDirectory() as raxml_output_dir:
-                command = "raxmlHPC-PTHREADS -m GTRCAT -p 12345 -T %d -s %s -w %s -n OUTPUT"%(threads,outputDir+os.sep+"parsnp.snps.mblocks", raxml_output_dir)
+                raxml_input, raxml_names = raxml_safe_alignment(outputDir+os.sep+"parsnp.snps.mblocks", raxml_output_dir)
+                command = "raxmlHPC-PTHREADS -m GTRCAT -p 12345 -T %d -s %s -w %s -n OUTPUT"%(threads,shlex.quote(raxml_input), shlex.quote(raxml_output_dir))
                 run_logged_command(command, outputDir=outputDir, label="raxml")
+                restore_tree_names(f"{raxml_output_dir}/RAxML_bestTree.OUTPUT", raxml_names)
                 shutil.move(f"{raxml_output_dir}/RAxML_bestTree.OUTPUT", outputDir + os.sep + "parsnp.tree")
 
         else:
             if shutil.which("FastTreeMP") is not None:
                 os.environ["OMP_NUM_THREADS"] = str(threads)
-                command = "FastTreeMP -nt -quote -gamma -slow -boot 100 "+outputDir+os.sep+"parsnp.snps.mblocks"
+                command = "FastTreeMP -nt -quote -gamma -slow -boot 100 "+shlex.quote(outputDir+os.sep+"parsnp.snps.mblocks")
             else:
                 logger.info("FastTreeMP not found. Trying fasttree...")
-                command = "fasttree -nt -quote -gamma -slow -boot 100 "+outputDir+os.sep+"parsnp.snps.mblocks"
+                command = "fasttree -nt -quote -gamma -slow -boot 100 "+shlex.quote(outputDir+os.sep+"parsnp.snps.mblocks")
 
             run_logged_command(command, outputDir=outputDir, label="fasttree")
             shutil.move(f"{outputDir}/log/fasttree.out", f"{outputDir}/parsnp.tree")
@@ -1952,7 +2067,7 @@ SETTINGS:
                 mtreef = open(outputDir+os.sep+"parsnp.final.tree",'w')
                 mtreef.write(mftreef)
                 mtreef.close()
-                os.system("mv %s %s"%(outputDir+os.sep+"parsnp.final.tree",outputDir+os.sep+"parsnp.tree"))
+                shutil.move(outputDir+os.sep+"parsnp.final.tree", outputDir+os.sep+"parsnp.tree")
             except IOError:
                 logger.error("Cannot process {} output, skipping midpoint reroot..\n".format("fasttree" if args.use_fasttree else "RaxML"))
 
@@ -2056,5 +2171,5 @@ SETTINGS:
         rc = 0
         if binary_type == "osx":
             logger.info("Launching gingr..")
-            os.system("open -n %s --args %s/parsnp.ggr"%(use_gingr,outputDir))
+            os.system("open -n %s --args %s"%(shlex.quote(use_gingr),shlex.quote(outputDir+"/parsnp.ggr")))
 

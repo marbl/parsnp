@@ -57,6 +57,7 @@
 #include "MuscleInterface.h"
 
 #include <cstring>
+#include <sys/stat.h>
 #include <cmath>
 #include <cstdlib>
 #include <time.h>
@@ -547,9 +548,8 @@ void Aligner::writeOutput(string psnp,vector<float>& coveragerow)
     }
     catch ( char const * str )
     {
-        string command = "mkdir ";
-        command.append(this->outdir);
-        int result = system(command.c_str());
+        // mkdir(2), not system("mkdir " + path): the shell split paths containing spaces
+        int result = mkdir(this->outdir.c_str(), 0777);
         if ( result )
         {
             cerr << "ParSNP:: error creating output directory, exiting.." << endl;
@@ -558,9 +558,7 @@ void Aligner::writeOutput(string psnp,vector<float>& coveragerow)
     }
     if (this->recomb_filter)
     {
-        string command = "mkdir ";
-        command.append(lcbdir);
-        int result = system(command.c_str());
+        mkdir(lcbdir.c_str(), 0777); // may exist already
     }
     string xmfasfile = prefix+ psnp + ".xmfa";
     ofstream xmfafile ( xmfasfile.c_str());
@@ -645,8 +643,7 @@ void Aligner::writeOutput(string psnp,vector<float>& coveragerow)
                         ofstream testfile ( lcbfile.c_str() );
                         if (! testfile.good() )
                         {
-                            string command = "mkdir "+lcbdir;
-                            int result = system(command.c_str());
+                            int result = mkdir(lcbdir.c_str(), 0777);
                             if ( result )
                             {
                                 cout << "ParSNP:: error creating LCB directory: " << lcbdir << endl;

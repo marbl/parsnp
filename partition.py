@@ -299,7 +299,7 @@ def combine_header_info(xmfa_list: List[str]) \
             while line.startswith("##"):
                 seqidx = int(line.split(" ")[1])
                 line = next(xmfa_in).strip()
-                file = line.split(" ")[1]
+                file = line.split(" ", 1)[1]  # file names may contain spaces
                 line = next(xmfa_in).strip()
                 header = line.split(" ")[1]
                 line = next(xmfa_in).strip()
