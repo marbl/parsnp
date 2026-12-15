@@ -1331,8 +1331,18 @@ def run_parsnp_aligner(outputDir):
         # rc = run_command(command, ignorerc=1, stdout=stdout_f, stderr=stderr_f, prepend_time=True)
     rc = run_logged_command(command=command, ignorerc=1, label="parsnp-aligner", outputDir=outputDir)
 
-    if not os.path.exists(os.path.join(outputDir, "parsnpAligner.xmfa")) or rc != 0:
-        logger.critical("Set of filtered genomes are too divergent for parsnp, please use stricter ANI thresholds for filtering")
+    if rc != 0:
+        # a crash, a kill (e.g. out of memory) or an error parsnp_core reported itself
+        logger.critical(
+            f"parsnp_core failed in {outputDir} (exit code {rc}). See {outputDir}/log/parsnp-aligner.err "
+            "and parsnp-aligner.out for the cause.")
+    elif not os.path.exists(os.path.join(outputDir, "parsnpAligner.xmfa")):
+        logger.critical(
+            f"parsnp_core produced no alignment in {outputDir}. No multi-MUMs are shared by "
+            "the reference and all genomes of this run: at least one genome is too divergent, of poor quality "
+            "or not the expected species. If you used -c/--curated, rerun without it so divergent genomes "
+            "are filtered out; otherwise filter more strictly (--use-ani / --use-mash).")
+        rc = 1
     else:
         shutil.move(
                 os.path.join(outputDir, "parsnpAligner.xmfa"),
@@ -1465,8 +1475,10 @@ done;
     # Selects the reference:
     autopick_ref = False
     if (not ref and not query) or not input_files:
-        logger.critical("No seqs provided, yet required. exit!")
-        sys.exit(0)  # TODO Should this exit value be 0?
+        logger.critical(
+            "No reference (-r or -g) or query (-q) genome given. "
+            "Parsnp needs a reference (use '-r !' to pick one at random) and at least one genome (-d).")
+        sys.exit(1)
     elif not ref and query:
         logger.warning("No reference genome specified, going to autopick from input as closest to %s\n"%(query))
         autopick_ref = True
@@ -1738,8 +1750,16 @@ SETTINGS:
             write_inifile_2(inifiled, outputDir, unaligned, args, auto_ref, query, finalfiles, ref, args.threads)
 
         logger.info("Running Parsnp multi-MUM search and libMUSCLE aligner...")
-        run_parsnp_aligner(outputDir)
-        shutil.move(f"{outputDir}/parsnpAligner.log", f"{outputDir}/log/parsnpAligner.log")
+        aligner_rc = run_parsnp_aligner(outputDir)
+        if os.path.exists(f"{outputDir}/parsnpAligner.log"):
+            shutil.move(f"{outputDir}/parsnpAligner.log", f"{outputDir}/log/parsnpAligner.log")
+        if aligner_rc != 0 or not os.path.exists(f"{outputDir}/parsnp.xmfa"):
+            # run_parsnp_aligner only renames the alignment to parsnp.xmfa after a clean exit.
+            # (run_parsnp_aligner has already said why)
+            logger.critical(
+                f"No alignment was produced, so there is nothing to build on. Stopping. "
+                f"Logs: {outputDir}/log/parsnp-aligner.err and {outputDir}/log/parsnpAligner.log.")
+            sys.exit(1)
 
         #get coverage
         coverage = 0
@@ -2052,6 +2072,11 @@ SETTINGS:
 
 
         #7)reroot to midpoint
+        if not reroot_tree:
+            logger.warning(
+                "dendropy could not be imported, so parsnp.tree is left as written by the tree builder and is "
+                "NOT midpoint-rooted. Install dendropy (e.g. `conda install -c conda-forge dendropy`) to get "
+                "a rooted tree.")
         if os.path.exists("outtree"):
              os.remove("outtree")
 
