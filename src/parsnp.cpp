@@ -1691,25 +1691,46 @@ void Aligner::setMums1(TRegion r1, vector<TMum>& mums, bool anchors = true, bool
         }
         ulong *tempMSP;
         tempMSP = new ulong[rs[0].len_region];
-        for (ssize i = 0; i < this->n-1; i++)
+        // The search of each genome against the reference (Find_UM, forward and reverse strand) only
+        // reads the suffix graph, so the genomes are searched in parallel, each thread with its own
+        // tables. The results are folded into Master in genome order (omp ordered): Merge_Master
+        // depends on what was merged before. Only for large regions; the many small regions of the
+        // recursive search are not worth a thread team.
+        const long num_queries = long(this->n)-1;
+        const ulong len_ref_region = rs[0].len_region;
+#pragma omp parallel num_threads(this->cores) if(len_ref_region >= 100000 && num_queries > 1)
         {
-
-            SPF[i].MSP = new ulong[rs[0].len_region];
-            SPR[i].MSP = new ulong[2];
-            SPF[i].forward = new char[rs[0].len_region];
-            SPR[i].forward = new char[rs[0].len_region];
-            for ( j = 0; j < rs[0].len_region;j++)
+            UM *threadPair = new UM[len_ref_region];
+            UM *threadPairRC = new UM[len_ref_region];
+            ulong *threadMSP = new ulong[len_ref_region];
+#pragma omp for ordered schedule(dynamic,1)
+            for (long i = 0; i < num_queries; i++)
             {
-                SPF[i].forward[j] = (char)1;
-                SPR[i].forward[j] = (char)0;
-                tempMSP[j] = 0;
-            }
+                SPF[i].MSP = new ulong[len_ref_region];
+                SPR[i].MSP = new ulong[2];
+                SPF[i].forward = new char[len_ref_region];
+                SPR[i].forward = new char[len_ref_region];
+                for ( ulong jj = 0; jj < len_ref_region; jj++)
+                {
+                    SPF[i].forward[jj] = (char)1;
+                    SPR[i].forward[jj] = (char)0;
+                    threadMSP[jj] = 0;
+                    threadPair[jj].UP = threadPair[jj].EP = 0;
+                    threadPairRC[jj].UP = threadPairRC[jj].EP = 0;
+                }
 
-            Find_UM(csg, rs[i+1].sequence, SPF[i].MSP, Pair);
-            Find_UM(csg, rs[i+1].rc, tempMSP, PairRC);
-            Intersect_UM(csg, Master, Pair, rs[0].len_region, SPF[i].MSP);
-            Intersect_UM(csg, MasterRC, PairRC, rs[0].len_region, tempMSP);
-            Merge_Master( Master, MasterRC, rs[0].len_region, rs[i+1].len_region, SPF, SPR, tempMSP,i);
+                Find_UM(csg, rs[i+1].sequence, SPF[i].MSP, threadPair);
+                Find_UM(csg, rs[i+1].rc, threadMSP, threadPairRC);
+#pragma omp ordered
+                {
+                    Intersect_UM(csg, Master, threadPair, len_ref_region, SPF[i].MSP);
+                    Intersect_UM(csg, MasterRC, threadPairRC, len_ref_region, threadMSP);
+                    Merge_Master( Master, MasterRC, len_ref_region, rs[i+1].len_region, SPF, SPR, threadMSP, i);
+                }
+            }
+            delete [] threadPair;
+            delete [] threadPairRC;
+            delete [] threadMSP;
         }
 
         vector<Mum> list_mums;
