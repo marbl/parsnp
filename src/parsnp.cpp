@@ -602,19 +602,19 @@ void Aligner::writeOutput(string psnp,vector<float>& coveragerow)
         if(ct.type==1)
             total_clusters++;
     }
-    xmfafile << "#FormatVersion Mauve" << endl;
-    xmfafile << "#SequenceCount " << nnum << endl;
+    xmfafile << "#FormatVersion Mauve" << "\n";
+    xmfafile << "#SequenceCount " << nnum << "\n";
     for (int zz = 0; zz < nnum; zz++)
     {
         if ( 1)
         {
-            xmfafile << "##SequenceIndex " << zz+1 << endl;
-            xmfafile << "##SequenceFile " << allfasta.at(zz) << endl;
-            xmfafile << "##SequenceHeader " << this->headers.at(zz) << endl;
-            xmfafile << "##SequenceLength " << this->genome_sizes.at(zz) << "bp" << endl;
+            xmfafile << "##SequenceIndex " << zz+1 << "\n";
+            xmfafile << "##SequenceFile " << allfasta.at(zz) << "\n";
+            xmfafile << "##SequenceHeader " << this->headers.at(zz) << "\n";
+            xmfafile << "##SequenceLength " << this->genome_sizes.at(zz) << "bp" << "\n";
         }
     }
-    xmfafile << "#IntervalCount " << total_clusters << endl;
+    xmfafile << "#IntervalCount " << total_clusters << "\n";
     
     std::vector< vector<string> > tempalign2(allclusters.size(),std::vector<string>(nnum));//[allclusters.size()][nnum];
     int numt = this->cores;
@@ -1104,38 +1104,38 @@ void Aligner::writeOutput(string psnp,vector<float>& coveragerow)
                         }
                         if ( !ct.mums.at(0).isforward.at(i) )
                         {
-                            xmfafile << "- cluster" << b << " " << hdr1 << ":p" << (ct.start.at(i) - seqstart) + 1 + ct.mums.at(0).length + offset << endl;
+                            xmfafile << "- cluster" << b << " " << hdr1 << ":p" << (ct.start.at(i) - seqstart) + 1 + ct.mums.at(0).length + offset << "\n";
                             if(recomb_filter)
                             {
                                 
-                                clcbfile << "- cluster" << b << " "  << hdr1 << ":p" << (ct.start.at(i)-seqstart)+ 1 + ct.mums.at(0).length + offset << endl;
+                                clcbfile << "- cluster" << b << " "  << hdr1 << ":p" << (ct.start.at(i)-seqstart)+ 1 + ct.mums.at(0).length + offset << "\n";
                             }
                         } // Tenery added for single contigs
                         else
                         {
-                            xmfafile << "+ cluster" << b << " "  << hdr1 << ":p" << (ct.start.at(i)-seqstart)+ 1 + offset << endl;
+                            xmfafile << "+ cluster" << b << " "  << hdr1 << ":p" << (ct.start.at(i)-seqstart)+ 1 + offset << "\n";
                             if(recomb_filter)
                             {
-                                clcbfile << "+ cluster" << b << " "  << hdr1 << ":p" << (ct.start.at(i)-seqstart)+ 1 + offset << endl;
+                                clcbfile << "+ cluster" << b << " "  << hdr1 << ":p" << (ct.start.at(i)-seqstart)+ 1 + offset << "\n";
                             }
                         }
                         for( k = 0; k+width < s1s.size();)
                         {
                             if(recomb_filter)
                             {
-                                clcbfile << s1s.substr(k,width) << endl;
+                                clcbfile << s1s.substr(k,width) << "\n";
                             }
-                            xmfafile << s1s.substr(k,width) << endl;
+                            xmfafile << s1s.substr(k,width) << "\n";
                             k+= width;
                         }
                         if (recomb_filter)
                         {
-                            clcbfile << s1s.substr(k,s1s.size()-k) << endl;
+                            clcbfile << s1s.substr(k,s1s.size()-k) << "\n";
                         }
-                        xmfafile << s1s.substr(k,s1s.size()-k) << endl;
+                        xmfafile << s1s.substr(k,s1s.size()-k) << "\n";
                     }
                 }
-                xmfafile << "=" << endl;
+                xmfafile << "=" << "\n";
                 written_clusters++;
             }
         }
