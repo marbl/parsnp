@@ -62,6 +62,8 @@ public:
     ssize n;
     bool gridRun;
     bool extendmums;
+    // a MUM only has to be unique within a strand (the behaviour before both strands were checked)
+    bool uniquePerStrand;
     bool doUnalign;
     map<string, int> hdr2idx;
     vector< map<int, string> > pos2hdr;

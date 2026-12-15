@@ -559,6 +559,11 @@ def parse_args():
         default = "1.1*(Log(S))",
         help = "Mum length")
     MUM_search_args.add_argument(
+        "--mum-unique-per-strand",
+        action = "store_true",
+        help = "Require a MUM to be unique only within each strand, as in earlier versions. "
+               "By default a MUM must be unique across both strands of the reference and of each genome")
+    MUM_search_args.add_argument(
         "-C",
         "--max-cluster-d",
         "--clusterD",
@@ -1372,6 +1377,7 @@ def write_inifile_1(args, ref, aligner, recomb_filter, output_dir, fastmum, refl
     inifiled = open("%s/template.ini" % (PARSNP_DIR), 'r').read()
     inifiled = inifiled.replace("$REF", ref)
     inifiled = inifiled.replace("$EXTEND", "%d" % (args.extend))
+    inifiled = inifiled.replace("$UNIQUEPERSTRAND", "%d" % (args.mum_unique_per_strand))
     inifiled = inifiled.replace("$ANCHORS", str(args.min_anchor_length))
     inifiled = inifiled.replace("$MUMS", str(args.mum_length))
     inifiled = inifiled.replace("$MINCLUSTER", str(args.min_cluster_size))
