@@ -66,6 +66,7 @@
 #include <iomanip>
 #include <limits>
 #include <map>
+#include <set>
 #include <sstream>
 
 #define OMP_NUM_THREADS 36
@@ -434,68 +435,57 @@ void Aligner::filterRandom1(int rvalue )
 /////////////////////////////////////////
 void Aligner::filterRandomClustersSimple1( void )
 {
-    vector<long> start, end;
-    
-    Cluster ct;
-    string sOutput;
-    bool adjacentR = true;
-    
+    // Drop the clusters that are not longer than c, and their MUMs. The last cluster (after sorting)
+    // is always kept, as before. One pass over the clusters and one over the MUMs: erasing each
+    // cluster and each of its MUMs from the middle of the vectors was quadratic.
     sort( this->clusters.begin(), this->clusters.end());
-    TMum mt;
-    ulong nsize = 0;
     ulong numclusters = this->clusters.size();
+    if ( numclusters == 0 )
+        return;
     
-    vector<long> clustersToDelete;
-    for ( ulong csize = 0; csize < numclusters-1; csize++)
+    set<long> filtered_mum_ids;
+    vector<Cluster> kept_clusters;
+    for ( ulong csize = 0; csize < numclusters; csize++)
     {
-        if ( this->clusters.at(csize).length <= this->c )
+        Cluster &cl = this->clusters[csize];
+        if ( csize < numclusters-1 && cl.length <= this->c )
         {
             this->filtered_clusters+=1;
-            
-            this->rndclusters.push_back(this->clusters.at(csize));
-            ulong mumid = 0;
-            ulong numums =  this->clusters.at(csize).mums.size();
-            for ( ulong msize = 0; msize < numums; msize++)
+            this->rndclusters.push_back(cl);
+            for ( ulong msize = 0; msize < cl.mums.size(); msize++)
             {
-                
-                mt = this->clusters.at(csize).mums.at(msize);
+                TMum &mt = cl.mums[msize];
                 this->filtered+=1;
-                
                 this->rndmums.push_back(mt);
-                
                 for ( ssize k = 0; k < this->n; k++)
                 {
                     for ( int m = mt.start.at(k); m <  mt.end.at(k); m++)
                     {
                         this->mumlayout[k][m] = 0;
                     }
-                    
                 }
-                mumid = this->clusters.at(csize).mums.at(msize).getid();
-                ulong nummums = this->mums.size();
-                for ( ulong mmsize = 0; mmsize < nummums; mmsize++)
-                {
-                    if( this->mums.at(mmsize).getid() == mumid )
-                    {
-                        this->mums.erase(this->mums.begin()+mmsize);
-                        mmsize-=1;
-                        nummums-=1;
-                        if(mmsize < 0 )
-                            mmsize = 0;
-                        break;
-                    }
-                }
+                filtered_mum_ids.insert(mt.getid());
             }
-            this->clusters.erase(this->clusters.begin()+csize);
-            csize-=1;
-            if(csize < 0 )
-                csize = 0;
-            numclusters-=1;
-            
         }
-        
+        else
+            kept_clusters.push_back(cl);
     }
-
+    this->clusters.swap(kept_clusters);
+    
+    if ( !filtered_mum_ids.empty() )
+    {
+        vector<TMum> kept_mums;
+        for ( ulong i = 0; i < this->mums.size(); i++)
+        {
+            // one MUM per id is removed, as before
+            set<long>::iterator f = filtered_mum_ids.find(this->mums[i].getid());
+            if ( f != filtered_mum_ids.end() )
+                filtered_mum_ids.erase(f);
+            else
+                kept_mums.push_back(this->mums[i]);
+        }
+        this->mums.swap(kept_mums);
+    }
 }
 /////////////////////////////////////////
 // Aligner::writeOutput
