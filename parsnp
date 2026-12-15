@@ -2278,9 +2278,6 @@ SETTINGS:
                 "dendropy could not be imported, so parsnp.tree is left as written by the tree builder and is "
                 "NOT midpoint-rooted. Install dendropy (e.g. `conda install -c conda-forge dendropy`) to get "
                 "a rooted tree.")
-        if os.path.exists("outtree"):
-             os.remove("outtree")
-
         if reroot_tree and len(finalfiles) > 1:
             try:
                 mtree = open("%sparsnp.tree"%(outputDir+os.sep), 'r')
@@ -2361,9 +2358,6 @@ SETTINGS:
 
     # if os.path.exists("%sblocks"%(outputDir+os.sep)):
         # os.rmdir("%sblocks"%(outputDir+os.sep))
-    if not VERBOSE and os.path.exists("parsnpAligner.ini"):
-        os.remove("parsnpAligner.ini")
-
     prefix = os.path.join(outputDir, os.path.splitext(os.path.basename(ref))[0])
     if not VERBOSE and os.path.exists("%s.coords"%(prefix)):
         os.remove("%s.coords"%(prefix))
