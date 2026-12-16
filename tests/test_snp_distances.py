@@ -45,3 +45,31 @@ def test_distances_on_mers(run_parsnp):
 def test_not_written_by_default(run_parsnp):
     _, out = run_parsnp("-r", MERS_REF_FNA, "-d", MERS_GENOMES, "-c", "--skip-phylogeny")
     assert not (out / "parsnp.snp_distances.tsv").exists()
+
+
+def test_distances_count_the_vcf_records_with_filter_pass_or_n(run_parsnp):
+    """The rule in the README: the matrix counts the VCF records with FILTER PASS or N (the columns of
+    parsnp.snps.mblocks), and leaves out those removed by another filter (here REC, from -x)."""
+    _, out = run_parsnp("-r", MERS_REF_FNA, "-d", MERS_GENOMES, "-c", "-x", "--vcf", "--snp-distances",
+                        "--skip-phylogeny")
+    names, dist = read_matrix(out / "parsnp.snp_distances.tsv")
+    expected = [[0] * len(names) for _ in names]
+    filters = set()
+    for line in (out / "parsnp.vcf").read_text().splitlines():
+        if line.startswith("##"):
+            continue
+        f = line.split("\t")
+        if line.startswith("#"):
+            assert f[9:] == names
+            continue
+        filters.add(f[6])
+        if f[6] not in ("PASS", "N"):
+            continue
+        alleles = [f[3]] + f[4].split(",")
+        bases = [alleles[int(g)] for g in f[9:]]
+        for i, j in combinations(range(len(names)), 2):
+            if bases[i] != bases[j] and bases[i] in "ACGT" and bases[j] in "ACGT":
+                expected[i][j] += 1
+                expected[j][i] += 1
+    assert {"PASS", "N", "REC"} <= filters   # the example exercises all three cases
+    assert dist == expected
