@@ -1557,7 +1557,7 @@ void Aligner::setMums1(TRegion r1, vector<TMum>& mums, bool anchors = true, bool
     string tbps;
     ulong num_mums = 0;
     SP *SPF,*SPR;
-    UM *Master, *MasterRC, *Pair, *PairRC;
+    UM *Master, *MasterRC;
     bool extendmums = this->extendmums;
     string sOutput;
     bool firstrun = true;
@@ -1645,8 +1645,6 @@ void Aligner::setMums1(TRegion r1, vector<TMum>& mums, bool anchors = true, bool
 
         Master   = new UM[rs[0].len_region];
         MasterRC   = new UM[rs[0].len_region];
-        Pair     =  new UM[rs[0].len_region];
-        PairRC   =  new UM[rs[0].len_region];
         SPF = new SP[this->n-1];
         SPR = new SP[this->n-1];
         // for each reference position, how far a match on the strand that was not used extends in
@@ -1660,13 +1658,10 @@ void Aligner::setMums1(TRegion r1, vector<TMum>& mums, bool anchors = true, bool
         
         for (int i = 0; i < int(rs[0].len_region); i++)
         {
-            Pair[i].UP = Pair[i].EP = Master[i].UP = MasterRC[i].UP = 0;
-            PairRC[i].UP = PairRC[i].EP = 0;
+            Master[i].UP = MasterRC[i].UP = 0;
             Master[i].EP = rs[0].len_region;
             MasterRC[i].EP = rs[0].len_region;
         }
-        ulong *tempMSP;
-        tempMSP = new ulong[rs[0].len_region];
         // The search of each genome against the reference (Find_UM, forward and reverse strand) only
         // reads the suffix graph, so the genomes are searched in parallel, each thread with its own
         // tables. The results are folded into Master in genome order (omp ordered): Merge_Master
@@ -1680,7 +1675,7 @@ void Aligner::setMums1(TRegion r1, vector<TMum>& mums, bool anchors = true, bool
             // other strand of the reference is not unique in the reference.
             UM *selfMaster = new UM[len_ref_region];
             UM *selfPair = new UM[len_ref_region];
-            ulong *selfMSP = new ulong[len_ref_region];
+            spos *selfMSP = new spos[len_ref_region];
             for ( ulong jj = 0; jj < len_ref_region; jj++)
             {
                 selfMaster[jj].UP = 0;
@@ -1703,18 +1698,16 @@ void Aligner::setMums1(TRegion r1, vector<TMum>& mums, bool anchors = true, bool
         {
             UM *threadPair = new UM[len_ref_region];
             UM *threadPairRC = new UM[len_ref_region];
-            ulong *threadMSP = new ulong[len_ref_region];
+            spos *threadMSP = new spos[len_ref_region];
 #pragma omp for ordered schedule(dynamic,1)
             for (long i = 0; i < num_queries; i++)
             {
-                SPF[i].MSP = new ulong[len_ref_region];
-                SPR[i].MSP = new ulong[2];
+                // one start position (4 bytes) and one strand flag per reference base, per genome
+                SPF[i].MSP = new spos[len_ref_region];
                 SPF[i].forward = new char[len_ref_region];
-                SPR[i].forward = new char[len_ref_region];
                 for ( ulong jj = 0; jj < len_ref_region; jj++)
                 {
                     SPF[i].forward[jj] = (char)1;
-                    SPR[i].forward[jj] = (char)0;
                     threadMSP[jj] = 0;
                     threadPair[jj].UP = threadPair[jj].EP = 0;
                     threadPairRC[jj].UP = threadPairRC[jj].EP = 0;
@@ -1815,16 +1808,11 @@ void Aligner::setMums1(TRegion r1, vector<TMum>& mums, bool anchors = true, bool
         delete[] Master;
         delete [] MasterRC;
         delete[] OtherStrandEP;
-        delete[] Pair;
-        delete[] PairRC;
         for ( ssize i = 0; i < this->n-1; i++)
         {
             delete[] SPF[i].MSP;
-            delete[] SPR[i].MSP;
             delete[] SPF[i].forward;
-            delete[] SPR[i].forward;
         }
-        delete [] tempMSP;
         delete [] SPF;
         delete [] SPR;
         
@@ -2142,16 +2130,13 @@ void Aligner::setMumi(TRegion r1, vector<TMum>& mums, bool anchors = true, bool 
                 UM* PairRC   =  new UM[rs[0].len_region];
                 SP* SPF = new SP[1];
                 SP* SPR = new SP[1];
-                SPF[0].MSP = new ulong[rs[0].len_region];
-                SPR[0].MSP = new ulong[2];
+                SPF[0].MSP = new spos[rs[0].len_region];
                 SPF[0].forward = new char[rs[0].len_region];
-                SPR[0].forward = new char[rs[0].len_region];
-                ulong* tempMSP = new ulong[rs[0].len_region];
+                spos* tempMSP = new spos[rs[0].len_region];
                 
                 for ( int j = 0; j < rs[0].len_region;j++)
                 {
                     SPF[0].forward[j] = (char)1;
-                    SPR[0].forward[j] = (char)0;
                     tempMSP[j] = 0;
                 }
                 
@@ -2236,8 +2221,6 @@ void Aligner::setMumi(TRegion r1, vector<TMum>& mums, bool anchors = true, bool 
                 delete [] tempMSP;
                 delete [] SPF[0].forward;
                 delete []  SPF[0].MSP;
-                delete [] SPR[0].forward;
-                delete []  SPR[0].MSP;
                 delete [] SPF;
                 delete [] SPR;
                 

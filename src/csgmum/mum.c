@@ -25,7 +25,7 @@
  */
 
 void
-Test_UM(UM *Pair, int k, int l, int MMP, ulong *SP, int pos_label) {
+Test_UM(UM *Pair, int k, int l, int MMP, spos *SP, int pos_label) {
     if (Pair[l].EP == 0) {
         Pair[l].EP = MMP;
         Pair[l].UP = pos_label;
@@ -61,35 +61,7 @@ void print_state(UM *Pair, int size)
     }
     printf("\n");
 }
-void Merge_Pair(UM *Pair, UM *PairRC, int size, int length,SP *SPF, SP *SPR, int pos )
-{
-    int i = 0;
-	int k = 0;
-    
-    while (k < size)
-    {
-        
-        
-        if ( Pair[k].EP > PairRC[k].EP )
-        {
-            
-            SPF[pos].forward[k] = 1;
-            SPR[pos].forward[k] = 0;
-        }
-        else
-        {
-            //both false, ties go to forward for now, grab reverse
-            Pair[k].EP = PairRC[k].EP;
-            Pair[k].UP = PairRC[k].UP;
-            SPF[pos].MSP[k] = SPR[pos].MSP[k];
-            SPF[pos].forward[k] = 0;
-            SPR[pos].forward[k] = 1;
-        }
-        k++;
-	}
-    
-}
-void Merge_Master(UM *Master, UM *MasterRC, int size, int length, SP *SPF, SP *SPR, ulong* MSP, int pos, int *OtherStrandEP )
+void Merge_Master(UM *Master, UM *MasterRC, int size, int length, SP *SPF, SP *SPR, spos* MSP, int pos, int *OtherStrandEP )
 {
 	int i = 0;
 	int k = 0;
@@ -133,7 +105,7 @@ void Merge_Master(UM *Master, UM *MasterRC, int size, int length, SP *SPF, SP *S
 
 }
 
-void Intersect_UM(CSG *csg, UM *Master, UM *Pair, int size, ulong *SP)
+void Intersect_UM(CSG *csg, UM *Master, UM *Pair, int size, spos *SP)
 {
     int k = 1;
     int MMP;
@@ -185,7 +157,7 @@ void Intersect_UM(CSG *csg, UM *Master, UM *Pair, int size, ulong *SP)
     Pair[k - 1].EP = Pair[k - 1].UP = 0;
 }
 
-void Find_UM(CSG *csg, const char *s,ulong *SP, UM *Pair)
+void Find_UM(CSG *csg, const char *s,spos *SP, UM *Pair)
 {
     char *pendent = (char *)s;
     int  lprefix  = 0;
