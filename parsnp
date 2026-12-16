@@ -172,6 +172,41 @@ def fix_vcf_filter_separator(vcf_line):
     return vcf_line
 
 
+def write_snp_distances(mblocks_path, out_path, chunk=4096):
+    """
+    Write the pairwise SNP distance matrix of the core-SNP alignment (parsnp.snps.mblocks) as a
+    tab-separated table. The distance between two genomes is the number of columns in which both
+    have A, C, G or T and the bases differ; a column where either has another character (N) is
+    not counted for that pair. Returns (number of genomes, number of columns).
+    """
+    names, seqs = [], []
+    for rec in SeqIO.parse(mblocks_path, "fasta"):
+        names.append(rec.description)
+        seqs.append(str(rec.seq).upper().encode())
+    n = len(names)
+    ncol = len(seqs[0]) if n else 0
+    if any(len(s) != ncol for s in seqs):
+        raise ValueError(f"{mblocks_path}: sequences differ in length")
+    aln = numpy.frombuffer(b"".join(seqs), dtype=numpy.uint8).reshape(n, ncol)
+    dist = numpy.zeros((n, n), dtype=numpy.int64)
+    # Per chunk of columns: (pairs where both have a base) - (pairs with the same base). Counts
+    # within a chunk stay far below 2**24, so single precision is exact and about twice as fast.
+    for start in range(0, ncol, chunk):
+        part = aln[:, start:start + chunk]
+        same = numpy.zeros((n, n), dtype=numpy.float32)
+        valid = numpy.zeros(part.shape, dtype=numpy.float32)
+        for base in b"ACGT":
+            has = (part == base).astype(numpy.float32)
+            same += has @ has.T
+            valid += has
+        dist += numpy.rint(valid @ valid.T - same).astype(numpy.int64)
+    with open(out_path, "w") as out:
+        out.write("\t".join(["genome"] + names) + "\n")
+        for name, row in zip(names, dist.tolist()):
+            out.write(name + "\t" + "\t".join(map(str, row)) + "\n")
+    return n, ncol
+
+
 def xmfa_to_maf(xmfa_path, maf_path, all_input_paths):
     sample_delim = '#'
     SeqInfo = namedtuple("SeqInfo", "cid seq_length")
@@ -671,6 +706,10 @@ def parse_args():
         "--vcf",
         action = "store_true",
         help = "Generate VCF file.")
+    misc_args.add_argument(
+        "--snp-distances",
+        action = "store_true",
+        help = "Write the pairwise core-SNP distance matrix to parsnp.snp_distances.tsv")
     misc_args.add_argument(
         "--no-maf",
         action = "store_true",
@@ -2266,6 +2305,14 @@ SETTINGS:
             vcf_fixed.write("##fileformat=VCFv4.2\n")
             for vcf_line in vcf_contents.splitlines(keepends=True):
                 vcf_fixed.write(fix_vcf_filter_separator(vcf_line))
+
+    if args.snp_distances:
+        mblocks_path = os.path.join(outputDir, "parsnp.snps.mblocks")
+        if os.path.exists(mblocks_path) and os.path.getsize(mblocks_path) > 0:
+            n_genomes, n_snps = write_snp_distances(mblocks_path, os.path.join(outputDir, "parsnp.snp_distances.tsv"))
+            logger.info(f"Wrote SNP distances between {n_genomes} genomes over {n_snps} core-SNP columns")
+        else:
+            logger.warning(f"{mblocks_path} is missing or empty, so parsnp.snp_distances.tsv was not written.")
 
     if not args.skip_phylogeny:
         mblocks_path = os.path.join(outputDir, "parsnp.snps.mblocks")
