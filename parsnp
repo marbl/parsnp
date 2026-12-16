@@ -8,6 +8,10 @@
 import os, sys, string, random, subprocess, time, operator, math, datetime, numpy #pysam
 from collections import defaultdict, namedtuple, Counter
 import shutil
+import atexit
+import gzip
+import zlib
+from concurrent.futures import ThreadPoolExecutor
 import fnmatch
 import multiprocessing
 import shlex
@@ -247,7 +251,7 @@ def xmfa_to_maf(xmfa_path, maf_path, all_input_paths):
         for f, seqs in ref_named.items():
             if f not in ref_paths and seqs != ref_named[ref_paths[0]]:
                 logger.warning(
-                    f"{f} has the same file name as the reference but a different sequence. It is in "
+                    f"{given_path(f)} has the same file name as the reference but a different sequence. It is in "
                     "parsnp.xmfa but is left out of parsnp.maf, where its name would clash with the "
                     "reference. Rename the file to include it.")
 
@@ -1108,7 +1112,9 @@ def process_input_files(cmd_args, input_files):
                 input_files_processed.append(input_f)
         else:
             logger.error("{} is not a valid file".format(input_f))
-    input_files = input_files_processed
+    input_files, failed = gunzip_inputs(input_files_processed, GUNZIP_DIR, getattr(cmd_args, "threads", 1))
+    for path, reason in failed.items():
+        logger.error(f"Skipping {path}: it could not be decompressed ({reason}).")
     if len(input_files) < 2:
         logger.critical("Less than 2 input sequences provided...")
         sys.exit(1)
@@ -1264,6 +1270,89 @@ def readfa(fp):
         yield name, ''.join(seqs) # yield a fasta record
         if not last: break
 
+def is_gzipped(path):
+    try:
+        with open(path, 'rb') as fh:
+            return fh.read(2) == b"\x1f\x8b"
+    except OSError:
+        return False
+
+
+GUNZIP_COPIES = {}   # real path of a gzip-compressed input -> its uncompressed copy
+GUNZIP_DIR = None    # where the copies go: tmp/gunzip in the output directory, set at startup
+GUNZIP_GIVEN = {}    # uncompressed copy -> the path the compressed file was given as
+
+
+def given_path(path):
+    """The path the user gave for an input file: for the temporary copy of a gzip-compressed
+    file, that file. Used for messages and reports."""
+    return GUNZIP_GIVEN.get(path, path)
+
+
+def input_sort_key(path):
+    """Sort key for input files: the path as given, without .gz, so that a run on gzip-compressed
+    files orders (and so shuffles and partitions) the genomes exactly like a run on the
+    uncompressed files."""
+    given = given_path(path)
+    return given[:-3] if given != path and given.lower().endswith(".gz") else given
+
+
+def gunzip_inputs(paths, dest_dir, threads=1):
+    """
+    Replace the gzip-compressed files among `paths` with uncompressed copies in dest_dir, named
+    like the original without its .gz suffix (file names identify the genomes in the output).
+    Returns (paths with the copies substituted, {path: reason} for the files that could not be
+    decompressed, which are left out). A file is decompressed once per run, also when it is given
+    more than once (as the query and among the genomes, for example).
+    """
+    todo, by_dest = {}, {}
+    for path in paths:
+        real = os.path.realpath(path)
+        if real in GUNZIP_COPIES or real in todo or not is_gzipped(path):
+            continue
+        name = os.path.basename(path)
+        if name.lower().endswith(".gz"):
+            name = name[:-3]
+        dest = os.path.join(dest_dir, name)
+        if dest in by_dest:
+            logger.critical(
+                f"{by_dest[dest]} and {path} have the same file name. Rename one of them: file names "
+                "identify the genomes in the output.")
+            sys.exit(1)
+        by_dest[dest] = path
+        todo[real] = dest
+
+    def gunzip(item):
+        src, dst = item
+        try:
+            with gzip.open(src, 'rb') as fin, open(dst, 'wb') as fout:
+                shutil.copyfileobj(fin, fout, 1 << 20)
+        except (OSError, EOFError, zlib.error) as e:
+            if os.path.exists(dst):
+                os.remove(dst)
+            return src, dst, str(e) or type(e).__name__
+        return src, dst, None
+
+    failed = {}
+    if todo:
+        os.makedirs(dest_dir, exist_ok=True)
+        with ThreadPoolExecutor(max_workers=max(1, threads)) as pool:
+            for src, dst, error in pool.map(gunzip, todo.items()):
+                if error:
+                    failed[src] = error
+                else:
+                    GUNZIP_COPIES[src] = dst
+                    GUNZIP_GIVEN[dst] = by_dest[dst]
+    out, reasons = [], {}
+    for path in paths:
+        real = os.path.realpath(path)
+        if real in failed:
+            reasons[path] = failed[real]
+        else:
+            out.append(GUNZIP_COPIES.get(real, path))
+    return out, reasons
+
+
 def looks_like_fasta(path):
     """
     Cheap sniff test so that stray files in a -d directory (.DS_Store, .gz, .gbk, indexes, ...) are
@@ -1276,7 +1365,7 @@ def looks_like_fasta(path):
     except OSError as e:
         return False, f"cannot be read ({e.strerror})"
     if head[:2] == b"\x1f\x8b":
-        return False, "is gzip-compressed (Parsnp needs uncompressed FASTA; run `gunzip -k` first)"
+        return False, "is gzip-compressed"
     stripped = head.lstrip()
     if len(stripped) == 0:
         return False, "is empty"
@@ -1297,16 +1386,16 @@ def check_ref_genome_aligned(ref):
     reflen = 0
     ok, reason = looks_like_fasta(ref)
     if not ok:
-        logger.critical(f"The reference {ref} cannot be used: it {reason}.")
+        logger.critical(f"The reference {given_path(ref)} cannot be used: it {reason}.")
         sys.exit(1)
     try:
         with open(ref, 'r') as ff:
             for hdr, seq in readfa(ff):
                 if '-' in seq:
-                    logger.warning(f"Reference genome sequence {hdr} in {ref} has '-' in the sequence!")
+                    logger.warning(f"Reference genome sequence {hdr} in {given_path(ref)} has '-' in the sequence!")
                 reflen += len(seq)
     except UnicodeDecodeError:
-        logger.critical(f"The reference {ref} cannot be used: it is not UTF-8 text.")
+        logger.critical(f"The reference {given_path(ref)} cannot be used: it is not UTF-8 text.")
         sys.exit(1)
 
     return reflen
@@ -1333,7 +1422,7 @@ def parse_input_files(input_files, curated, validate_input):
         ok, reason = looks_like_fasta(input_file)
         if not ok:
             input_files.remove(input_file)
-            logger.error(f"Skipping {input_file}: it {reason}.")
+            logger.error(f"Skipping {given_path(input_file)}: it {reason}.")
             continue
         # If biopython cannot parse the input as a fasta, kick it out of the list and move on:
         if validate_input:
@@ -1341,11 +1430,11 @@ def parse_input_files(input_files, curated, validate_input):
                 record = list(fasta_records(input_file))
                 if len(record) == 0:
                     input_files.remove(input_file)
-                    logger.error(f"{input_file} is an empty file!")
+                    logger.error(f"{given_path(input_file)} is an empty file!")
                     continue
             except:
                 input_files.remove(input_file)
-                logger.error(f"Could not parse {input_file}!")
+                logger.error(f"Could not parse {given_path(input_file)}!")
                 continue
 
         # Old version of the parser:
@@ -1357,15 +1446,15 @@ def parse_input_files(input_files, curated, validate_input):
             except UnicodeDecodeError:
                 # past the part looks_like_fasta() sniffed
                 input_files.remove(input_file)
-                logger.error(f"Skipping {input_file}: it is not UTF-8 text.")
+                logger.error(f"Skipping {given_path(input_file)}: it is not UTF-8 text.")
                 continue
 
             seqlen = len(concat_seq)
             if '-' in concat_seq:
-                logger.error("Genome sequence %s seems to be aligned! Skip!" % ((input_file)))
+                logger.error("Genome sequence %s seems to be aligned! Skip!" % (given_path(input_file)))
                 continue
             elif seqlen <= 20:
-                logger.error("File %s is less than or equal to 20bp in length. Skip!" % (input_file))
+                logger.error("File %s is less than or equal to 20bp in length. Skip!" % (given_path(input_file)))
                 continue
             sizediff = float(reflen) / seqlen
 
@@ -1378,12 +1467,12 @@ def parse_input_files(input_files, curated, validate_input):
                 msg = "Skipping..."
             if sizediff <= 0.8:
                 log_f("File {} is {:.2f}x longer than reference! {}".format(
-                    input_file, 1 / sizediff, msg))
+                    given_path(input_file), 1 / sizediff, msg))
                 if not curated:
                     continue
             elif sizediff >= 1.2:
                 log_f("File {} is {:.2f}x shorter than reference genome! {}".format(
-                    input_file, sizediff, msg))
+                    given_path(input_file), sizediff, msg))
                 if not curated:
                     continue
             fnafiles.append(input_file)
@@ -1628,6 +1717,21 @@ if __name__ == "__main__":
 
     # 4) Process all input files:
     #   -- 'input_files' here is args.sequences
+    # gzip-compressed FASTA is decompressed into tmp/, which is removed at the end of the run. The
+    # query first: given again among the genomes, it then resolves to the same copy.
+    GUNZIP_DIR = os.path.join(outputDir, "tmp", "gunzip")
+    atexit.register(shutil.rmtree, GUNZIP_DIR, ignore_errors=True)   # also when the run stops early
+    for what in ("query", "reference"):
+        path = query if what == "query" else ref
+        if path and path != "!" and os.path.isfile(path) and is_gzipped(path):
+            copy, failed = gunzip_inputs([path], os.path.join(GUNZIP_DIR, what), threads)
+            if failed:
+                logger.critical(f"The {what} {path} could not be decompressed ({failed[path]}).")
+                sys.exit(1)
+            if what == "query":
+                query = copy[0]
+            else:
+                ref = copy[0]
     input_files = process_input_files(args, input_files)
     if query and os.path.exists(query):
         # The query is aligned as itself: do not align it a second time as one of the genomes, and do
@@ -1644,7 +1748,7 @@ if __name__ == "__main__":
         logger.critical("Multiple files have the same file stem, i.e. path1/genomic.fna and path2/genomic.fna. Please ensure unique filenames.")
         for p in sorted(input_files, key=lambda p: Path(p).stem):
             if input_file_counter[Path(p).stem] > 1:
-                logger.critical(p)
+                logger.critical(given_path(p))
         logger.critical("""If the directory names are unique, but not the filenames (for example if they all come from NCBI Datasets, you can use the following to rename them:
 for f in path/to/files/*/*.fna; do
 	DIR=$(dirname $f)
@@ -1659,7 +1763,7 @@ done;
         if path and path != "!" and os.path.isfile(path):
             ok, reason = looks_like_fasta(path)
             if not ok:
-                logger.critical(f"The {what} {path} cannot be used: it {reason}.")
+                logger.critical(f"The {what} {given_path(path)} cannot be used: it {reason}.")
                 sys.exit(1)
     multifasta, ref_seqs = parse_reference_file(ref)
 
@@ -1735,7 +1839,7 @@ SETTINGS:
 
     if ref == "!":
         # sorted(): the pick must not depend on the order files were listed or given in
-        candidates = sorted(f for f in input_files if looks_like_fasta(f)[0])
+        candidates = sorted((f for f in input_files if looks_like_fasta(f)[0]), key=input_sort_key)
         if not candidates:
             logger.critical("-r ! needs at least one FASTA file among the inputs to pick a reference from.")
             sys.exit(1)
@@ -1858,7 +1962,7 @@ SETTINGS:
                 mumi_f.write("#file,mumi_distance,recruited\n")
                 for idx in sorted(mumi_dict.keys()):
                     recruited = mumi_dict[idx] < float(mumidistance) and not (fastmum and mumi_dict[idx] > hpv)
-                    mumi_f.write(f"{os.path.abspath(fnafiles[idx])},{mumi_dict[idx]:f},{'yes' if recruited or curated else 'no'}\n")
+                    mumi_f.write(f"{os.path.abspath(given_path(fnafiles[idx]))},{mumi_dict[idx]:f},{'yes' if recruited or curated else 'no'}\n")
                 mumi_f.close()
                 logger.info(f"MUMi distances written to {os.path.join(outputDir, 'config', 'recruited_genomes.lst')}")
                 sys.exit(0)
@@ -1948,7 +2052,7 @@ SETTINGS:
         write_reference_copy(picked_ref, auto_ref)
         ref = auto_ref
 
-    finalfiles = sorted(finalfiles)
+    finalfiles = sorted(finalfiles, key=input_sort_key)
     random_seeded.shuffle(finalfiles)
     totseqs = len(finalfiles) + 1 # Add one to include reference
     dropped_genomes = set() # genomes lost because their partition failed

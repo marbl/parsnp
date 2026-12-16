@@ -1,7 +1,8 @@
 """Regression: stray non-FASTA files in a -d directory are skipped with a message.
 
-A .DS_Store, a gzipped genome or an index file next to the genomes used to abort the whole run with a
-UnicodeDecodeError traceback (#95).
+A .DS_Store, a damaged gzip file or an index file next to the genomes used to abort the whole run
+with a UnicodeDecodeError traceback (#95). Intact gzip-compressed genomes are aligned: see
+test_gzip_input.py.
 """
 import gzip
 import shutil
@@ -13,12 +14,14 @@ def test_stray_files_skipped_on_mers(run_parsnp, tmp_path):
     genomes = tmp_path / "genomes"
     shutil.copytree(MERS_GENOMES, genomes)
     (genomes / ".DS_Store").write_bytes(b"\x00\x00\x00\x01Bud1\x00\x00\x10\x00\xff\xfe" * 64)
-    with gzip.open(genomes / "extra.fna.gz", "wb") as gz:
-        gz.write((MERS_GENOMES / "Qatar3.fna").read_bytes())
+    # a gzip file cut off half way
+    packed = gzip.compress((MERS_GENOMES / "Qatar3.fna").read_bytes())
+    (genomes / "extra.fna.gz").write_bytes(packed[:len(packed) // 2])
     proc, out = run_parsnp("-r", MERS_REF_FNA, "-d", genomes, "-p", 2, "--skip-phylogeny")
     log = proc.stdout + proc.stderr
     assert "Traceback" not in log
-    assert ".DS_Store" in log and "extra.fna.gz" in log and "gzip" in log
+    assert ".DS_Store" in log and "extra.fna.gz" in log and "could not be decompressed" in log
+    assert "extra.fna" not in (out / "parsnp.xmfa").read_text()
     assert (out / "parsnp.xmfa").stat().st_size > 0
 
 
@@ -57,15 +60,6 @@ def test_utf8_header_genome_is_aligned_on_mers(run_parsnp, tmp_path):
     proc, out = run_parsnp("-r", MERS_REF_FNA, "-d", genomes, "-p", 2, "--skip-phylogeny")
     assert "Skipping" not in proc.stdout + proc.stderr
     assert "##SequenceFile Jeddah_1_2013.fna" in (out / "parsnp.xmfa").read_text()
-
-
-def test_gzipped_reference_is_refused_with_a_reason(run_parsnp, tmp_path):
-    import gzip
-    ref = tmp_path / "ref.fna.gz"
-    ref.write_bytes(gzip.compress(MERS_REF_FNA.read_bytes()))
-    proc, _ = run_parsnp("-r", ref, "-d", MERS_GENOMES, "-p", 2, "--skip-phylogeny", check=False)
-    log = proc.stdout + proc.stderr
-    assert proc.returncode == 1 and "gzip" in log and "Traceback" not in log
 
 
 def test_genome_with_undecodable_bytes_far_into_the_file_is_skipped(run_parsnp, tmp_path):
