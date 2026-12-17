@@ -12,6 +12,7 @@ import logging
 from pathlib import Path
 from multiprocessing import Pool
 from functools import partial
+from itertools import accumulate
 from collections import namedtuple, defaultdict, Counter
 from typing import List, Tuple, Mapping, TextIO
 
@@ -168,30 +169,14 @@ def trim(aln: MultipleSeqAlignment,
         logger.critical("Reference alignment not found!")
         raise
     
+    ref_str = str(ref_rec.seq)
     # ref_psum[i] = number of nucleotides in first i columns
-    ref_psum = [0]*(len(ref_rec.seq) + 1)
-    for i in range(1, len(ref_rec.seq)+1):
-        ref_psum[i] = ref_psum[i-1] + (0 if ref_rec.seq[i-1] == '-' else 1)
-        
+    ref_psum = [0] + list(accumulate(0 if c == '-' else 1 for c in ref_str))
     # ref_ssum[i] = number of nucleotides in last i columns
-    ref_ssum = [0]*(len(ref_rec.seq) + 1)
-    for i in range(1, len(ref_rec.seq)+1):
-        ref_ssum[i] = ref_ssum[i-1] + (0 if ref_rec.seq[-i] == '-' else 1)
-    
-    # aln_psum[j][i] = number of nucleotides in first i columns of the jth sequence 
-    aln_psum = [[0]*(len(ref_rec.seq) + 1) for _ in range(len(aln))]
-    # aln_ssum[j][i] = number of nucleotides in last i columns of the jth sequence 
-    aln_ssum = [[0]*(len(ref_rec.seq) + 1) for _ in range(len(aln))]
-    
-    for rec_idx, rec in enumerate(aln):
-        psum, ssum = aln_psum[rec_idx], aln_ssum[rec_idx]
-        # psum[i] = number of nucleotides in first i columns
-        for i in range(1, len(ref_rec.seq)+1):
-            psum[i] = psum[i-1] + (0 if rec.seq[i-1] == '-' else 1)
-
-        # ssum[i] = number of nucleotides in last i columns
-        for i in range(1, len(ref_rec.seq)+1):
-            ssum[i] = ssum[i-1] + (0 if rec.seq[-i] == '-' else 1)
+    ref_ssum = [0] + list(accumulate(0 if c == '-' else 1 for c in reversed(ref_str)))
+    # The other rows are only asked for the number of nucleotides left and right of each cut, so
+    # count the gaps there instead of building both prefix sums for every row.
+    row_strs = [str(rec.seq) for rec in aln]
     
     for interval_idx, trimmed_interval in (enumerate(trimmed_intervals)):
         aln_seqs = copy.deepcopy(empty_seqs)
@@ -211,8 +196,9 @@ def trim(aln: MultipleSeqAlignment,
             left_bases_trim = 0
             right_bases_trim = 0
                 
-            left_bases_trim = aln_psum[seq_idx][left_cols_to_skip]
-            right_bases_trim = aln_ssum[seq_idx][right_cols_to_skip]
+            row = row_strs[seq_idx]
+            left_bases_trim = left_cols_to_skip - row.count('-', 0, left_cols_to_skip)
+            right_bases_trim = right_cols_to_skip - row.count('-', len(row) - right_cols_to_skip)
     
             if rec.annotations["strand"] == -1:
                 new_rec.annotations["start"] += right_bases_trim
@@ -392,68 +378,58 @@ def merge_blocks(
             name_to_idx[new_seq.name] = len(combined_seqs)
             combined_seqs.append(new_seq)
  
-    sorted_names = sorted(name_to_idx.keys(), key=lambda x: int(x))
-    gap_sequences = defaultdict(list)
-    
-    all_done = False
-    while not all_done:
-        in_gap = False
-        all_done = True
-        for aln, xmfa_file in aln_xmfa_pairs:
-            col = xmfa_file_to_col[xmfa_file]
-            if col >= len(aln[0].seq) or aln[0].seq[col] == "-":
-                in_gap = True
-            # If any file has remaining base pairs, we are not done
-            if col < len(aln[0].seq):
-                all_done = False
-                
-        if (not in_gap or all_done) and len(gap_sequences) != 0:
-            # Perform MSA on gap_sequences
-            gap_name_to_idx = {}
-            seqs_to_align = []
-            for name, bases in gap_sequences.items():
-                gap_name_to_idx[name] = len(seqs_to_align)
-                seqs_to_align.append("".join(bases))
-                
-            consensus, aligned_msa_seqs = spoa.poa(seqs_to_align)
-            
-            # Add resulting alignment and gaps to lcb
-            aln_len = max(len(s) for s in aligned_msa_seqs)
+    # Work on runs of columns. Between two insertions (columns where a reference row has a gap) every
+    # partition is a plain slice; only the insertions go through spoa. Appending one column at a time
+    # to every record copied the alignment built so far for each column.
+    rows = []       # (record of the merged alignment, index of its partition, its aligned sequence)
+    for aln_idx, (aln, xmfa_file) in enumerate(aln_xmfa_pairs):
+        for rec in aln[0 if aln_idx == 0 else 1:]:
+            new_name = fidx_to_new_idx[(xmfa_file, int(rec.name))]
+            rows.append((combined_seqs[name_to_idx[new_name]], aln_idx, str(rec.seq)))
+    ref_strs = [str(aln[0].seq) for aln, _ in aln_xmfa_pairs]
+    # Columns of the reference bases in each partition
+    ref_cols = [np.flatnonzero(np.frombuffer(r.encode(), dtype='S1') != b'-') for r in ref_strs]
+    num_ref_bases = len(ref_cols[0])
+    if any(len(cols) != num_ref_bases for cols in ref_cols):
+        raise ValueError("The partitions do not cover the same reference bases in this cluster")
+    # The insertion before reference base k (k == num_ref_bases: after the last base) is the columns
+    # [ins_start[k], ins_end[k]) of a partition.
+    ins_start = [np.concatenate(([0], cols + 1)) for cols in ref_cols]
+    ins_end = [np.concatenate((cols, [len(r)])) for cols, r in zip(ref_cols, ref_strs)]
+    has_insertion = np.zeros(num_ref_bases + 1, dtype=bool)
+    for starts, ends in zip(ins_start, ins_end):
+        has_insertion |= ends > starts
 
-            for name in sorted_names:
-                record = combined_seqs[name_to_idx[name]]
-                if name in gap_name_to_idx:
-                    aligned_seq = aligned_msa_seqs[gap_name_to_idx[name]]
-                else:
-                    aligned_seq = "-"*aln_len 
-                record.seq += aligned_seq
-                
-            # Clear gap sequences
-            gap_sequences = defaultdict(list)
+    pieces = [[] for _ in rows]
+    next_base = 0
+    for k in [int(x) for x in np.flatnonzero(has_insertion)] + [None]:
+        upto = num_ref_bases if k is None else k
+        if upto > next_base:
+            # reference bases next_base..upto-1: no partition has an insertion between them
+            for row_idx, (_, aln_idx, row) in enumerate(rows):
+                cols = ref_cols[aln_idx]
+                pieces[row_idx].append(row[cols[next_base]:cols[upto - 1] + 1])
+            next_base = upto
+        if k is None:
+            break
+        # Re-align what the partitions inserted here. spoa depends on the order of its input: by
+        # partition, then by the column of a row's first inserted base, then by row.
+        inserted = []
+        for row_idx, (_, aln_idx, row) in enumerate(rows):
+            raw = row[ins_start[aln_idx][k]:ins_end[aln_idx][k]]
+            bases = raw.replace("-", "")
+            if bases:
+                inserted.append((aln_idx, len(raw) - len(raw.lstrip("-")), row_idx, bases))
+        if inserted:
+            inserted.sort()
+            consensus, aligned_msa_seqs = spoa.poa([bases for _, _, _, bases in inserted])
+            aln_len = max(len(seq) for seq in aligned_msa_seqs)
+            aligned = {row_idx: seq for (_, _, row_idx, _), seq in zip(inserted, aligned_msa_seqs)}
+            for row_idx in range(len(rows)):
+                pieces[row_idx].append(aligned.get(row_idx, "-" * aln_len))
 
-        elif not in_gap and not all_done:
-            # Add to alignment
-            for aln_idx, (aln, xmfa_file) in enumerate(aln_xmfa_pairs):
-                col = xmfa_file_to_col[xmfa_file]
-                for rec in aln[0 if aln_idx == 0 else 1:]:
-                    new_name = fidx_to_new_idx[(xmfa_file, int(rec.name))]
-                    new_record = combined_seqs[name_to_idx[new_name]]
-                    new_record.seq += rec.seq[col]
-                xmfa_file_to_col[xmfa_file] += 1 
-
-        elif not all_done:
-            # We are in a gap for some ref sequence
-            # For each alignment, take the slice starting at the current position
-            # and ending at the next non-gap reference position for aln_idx, (aln, xmfa_file) in enumerate(aln_xmfa_pairs):
-            for aln_idx, (aln, xmfa_file) in enumerate(aln_xmfa_pairs):
-                col = xmfa_file_to_col[xmfa_file]
-                while col < len(aln[0].seq) and aln[0].seq[col] == "-":
-                    for rec in aln[0 if aln_idx == 0 else 1:]:
-                        if col < len(rec.seq) and rec.seq[col] != "-":
-                            new_name = fidx_to_new_idx[(xmfa_file, int(rec.name))]
-                            gap_sequences[new_name].append(rec.seq[col])
-                    col += 1
-                xmfa_file_to_col[xmfa_file] = col
+    for (record, _, _), row_pieces in zip(rows, pieces):
+        record.seq = Seq("".join(row_pieces))
 
     return MultipleSeqAlignment(combined_seqs)
 
